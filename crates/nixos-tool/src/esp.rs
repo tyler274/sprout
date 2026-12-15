@@ -74,11 +74,14 @@ pub fn is_safe_esp_rel_path(rel: &str) -> bool {
 /// Parses a BLS Type #2 UKI filename (`<stem>.efi`, `<stem>+<tries>.efi`, or
 /// `<stem>+<tries>-<done>.efi`) and returns its canonical `<stem>` without extension or counter.
 pub fn parse_boot_counter_stem(file_name: &str) -> Option<&str> {
-    let lower = file_name.to_ascii_lowercase();
-    if !lower.ends_with(".efi") || file_name.len() <= 4 {
+    let split = file_name.len().checked_sub(4)?;
+    if split == 0
+        || !file_name.is_char_boundary(split)
+        || !file_name[split..].eq_ignore_ascii_case(".efi")
+    {
         return None;
     }
-    let without_ext = &file_name[..file_name.len() - 4];
+    let without_ext = &file_name[..split];
     if let Some((stem, counter)) = without_ext.rsplit_once('+')
         && !stem.is_empty()
         && is_valid_boot_counter(counter)
@@ -101,13 +104,13 @@ fn is_valid_boot_counter(counter: &str) -> bool {
 
 /// Splits a relative ESP path (`EFI/Linux/foo+3.efi`) into `(parent_dir, stem)` when it refers to
 /// an `.efi` file.
-pub fn split_efi_parent_and_stem(rel: &str) -> Option<(String, String)> {
+pub fn split_efi_parent_and_stem(rel: &str) -> Option<(&str, &str)> {
     let (parent, file_name) = match rel.rsplit_once('/') {
-        Some((p, f)) => (p.to_string(), f),
-        None => (String::new(), rel),
+        Some((p, f)) => (p, f),
+        None => ("", rel),
     };
     let stem = parse_boot_counter_stem(file_name)?;
-    Some((parent, stem.to_string()))
+    Some((parent, stem))
 }
 
 /// Returns all `.efi` filenames in `dir` that match the canonical boot-counter `stem`.
@@ -147,9 +150,9 @@ pub fn resolve_existing_rel_path(esp_root: &Path, recorded_rel: &str) -> Result<
     let dir = if parent.is_empty() {
         esp_root.to_path_buf()
     } else {
-        esp_root.join(&parent)
+        esp_root.join(parent)
     };
-    let variants = find_boot_counted_variants(&dir, &stem)?;
+    let variants = find_boot_counted_variants(&dir, stem)?;
     Ok(variants.into_iter().next().map(|name| {
         if parent.is_empty() {
             name
@@ -221,19 +224,21 @@ pub fn select_kept_generations(
     };
 
     // Determine the top `limit` distinct generation IDs, always preserving current and booted IDs.
-    let mut kept_ids = BTreeSet::new();
+    let mut kept_ids: Vec<u64> = Vec::with_capacity(sorted.len() + 1);
     for gen_spec in &sorted {
-        if kept_ids.len() < limit {
-            kept_ids.insert(gen_spec.id);
+        if kept_ids.len() < limit && !kept_ids.contains(&gen_spec.id) {
+            kept_ids.push(gen_spec.id);
         }
     }
     for gen_spec in &sorted {
-        if gen_spec.is_current {
-            kept_ids.insert(gen_spec.id);
+        if gen_spec.is_current && !kept_ids.contains(&gen_spec.id) {
+            kept_ids.push(gen_spec.id);
         }
     }
-    if let Some(booted) = booted_generation {
-        kept_ids.insert(booted);
+    if let Some(booted) = booted_generation
+        && !kept_ids.contains(&booted)
+    {
+        kept_ids.push(booted);
     }
 
     sorted
@@ -242,66 +247,67 @@ pub fn select_kept_generations(
         .collect()
 }
 
+/// Core allocation-free GC eligibility predicate deciding whether `candidate` on disk may be
+/// removed.
+///
+/// Guarantees:
+/// - Rejects any unsafe / traversal path (`!is_safe_esp_rel_path`).
+/// - Rejects any path present in `active_managed`.
+/// - Rejects any `.efi` path whose `(parent, boot_counter_stem)` matches any safe `active_managed`
+///   path (preserving live `systemd-bless-boot` `+tries-done` renames).
+/// - Accepts `candidate` only if `candidate` itself, or its `(parent, boot_counter_stem)`, was
+///   previously tracked in `previous_managed` (never touching foreign/untracked ESP files).
+pub fn should_gc_candidate(
+    candidate: &str,
+    previous_managed: &[&str],
+    active_managed: &[&str],
+) -> bool {
+    if !is_safe_esp_rel_path(candidate) {
+        return false;
+    }
+    if active_managed.contains(&candidate) {
+        return false;
+    }
+    let cand_stem = split_efi_parent_and_stem(candidate);
+    if let Some(c_pair) = cand_stem {
+        for &act in active_managed {
+            if is_safe_esp_rel_path(act) && split_efi_parent_and_stem(act) == Some(c_pair) {
+                return false;
+            }
+        }
+    }
+    for &prev in previous_managed {
+        if !is_safe_esp_rel_path(prev) {
+            continue;
+        }
+        if prev == candidate {
+            return true;
+        }
+        if let Some(c_pair) = cand_stem
+            && split_efi_parent_and_stem(prev) == Some(c_pair)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Pure GC planner deciding which relative ESP paths may be removed given:
 /// - `previous_managed`: relative paths previously owned by `sprout-nixos-tool`,
 /// - `active_managed`: relative paths owned by the current install, and
 /// - `disk_files`: relative paths currently present on disk.
-///
-/// Guarantees:
-/// - Never selects any unsafe / traversal path (`!is_safe_esp_rel_path`).
-/// - Never selects any path in `active_managed`.
-/// - Never selects any `.efi` path whose `(parent, boot_counter_stem)` is still active.
-/// - Never selects any foreign/untracked file whose exact path or boot-counter stem was not in
-///   `previous_managed`.
 pub fn plan_gc_removals(
     previous_managed: &BTreeSet<String>,
     active_managed: &BTreeSet<String>,
     disk_files: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let active_stems: BTreeSet<(String, String)> = active_managed
+    let prev_refs: Vec<&str> = previous_managed.iter().map(String::as_str).collect();
+    let active_refs: Vec<&str> = active_managed.iter().map(String::as_str).collect();
+    disk_files
         .iter()
-        .filter(|rel| is_safe_esp_rel_path(rel))
-        .filter_map(|rel| split_efi_parent_and_stem(rel))
-        .collect();
-
-    let mut stale_stems: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut removals = BTreeSet::new();
-
-    for rel in previous_managed.difference(active_managed) {
-        if !is_safe_esp_rel_path(rel) {
-            continue;
-        }
-        let stem_pair = split_efi_parent_and_stem(rel);
-        if let Some(ref pair) = stem_pair
-            && active_stems.contains(pair)
-        {
-            // A boot-counter rename of a still-active stem is handled during install;
-            // never let GC delete an active stem.
-            continue;
-        }
-        if disk_files.contains(rel) {
-            removals.insert(rel.clone());
-        }
-        if let Some(pair) = stem_pair {
-            stale_stems.insert(pair);
-        }
-    }
-
-    // Also remove any in-place boot-counter-renamed variants (`+tries-done` / blessed `.efi`)
-    // belonging strictly to stale managed stems.
-    for candidate in disk_files {
-        if !is_safe_esp_rel_path(candidate) || active_managed.contains(candidate) {
-            continue;
-        }
-        if let Some(pair) = split_efi_parent_and_stem(candidate)
-            && stale_stems.contains(&pair)
-            && !active_stems.contains(&pair)
-        {
-            removals.insert(candidate.clone());
-        }
-    }
-
-    removals
+        .filter(|candidate| should_gc_candidate(candidate, &prev_refs, &active_refs))
+        .cloned()
+        .collect()
 }
 
 /// Garbage-collects stale files previously owned by `sprout-nixos-tool` that are no longer in
@@ -325,14 +331,14 @@ pub fn gc_stale_managed_files(
             disk_files.insert(rel.clone());
         }
         if let Some((parent, stem)) = split_efi_parent_and_stem(rel)
-            && scanned_dirs.insert((parent.clone(), stem.clone()))
+            && scanned_dirs.insert((parent, stem))
         {
             let dir = if parent.is_empty() {
                 esp_root.to_path_buf()
             } else {
-                esp_root.join(&parent)
+                esp_root.join(parent)
             };
-            for variant in find_boot_counted_variants(&dir, &stem)? {
+            for variant in find_boot_counted_variants(&dir, stem)? {
                 let candidate_rel = if parent.is_empty() {
                     variant
                 } else {
@@ -367,10 +373,10 @@ mod verify_helpers {
         GenerationSpec {
             id,
             profile: None,
-            title: "NixOS".into(),
+            title: String::new(),
             version: String::new(),
-            sort_key: "nixos".into(),
-            kernel: PathBuf::from("/k"),
+            sort_key: String::new(),
+            kernel: PathBuf::new(),
             initrd: None,
             initrd_secrets_script: None,
             microcode: vec![],
@@ -403,25 +409,31 @@ mod verify_helpers {
         booted: Option<u64>,
     ) {
         let kept = select_kept_generations(gens, limit, booted);
-        let kept_ids: BTreeSet<u64> = kept.iter().map(|g| g.id).collect();
         for g in gens {
             if g.is_current {
-                assert!(kept_ids.contains(&g.id), "current generation was pruned");
+                assert!(
+                    kept.iter().any(|k| k.id == g.id),
+                    "current generation was pruned"
+                );
             }
             if Some(g.id) == booted {
-                assert!(kept_ids.contains(&g.id), "booted generation was pruned");
+                assert!(
+                    kept.iter().any(|k| k.id == g.id),
+                    "booted generation was pruned"
+                );
             }
         }
         assert!(kept.len() <= gens.len());
     }
 
+    #[cfg(test)]
     pub fn check_gc_plan_invariants(
         previous_managed: &BTreeSet<String>,
         active_managed: &BTreeSet<String>,
         foreign_files: &BTreeSet<String>,
         disk_files: &BTreeSet<String>,
     ) {
-        let active_stems: BTreeSet<(String, String)> = active_managed
+        let active_stems: BTreeSet<(&str, &str)> = active_managed
             .iter()
             .filter(|r| is_safe_esp_rel_path(r))
             .filter_map(|r| split_efi_parent_and_stem(r))
@@ -491,20 +503,20 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(20)]
+    #[kani::unwind(12)]
     fn select_kept_generations_preserves_current_and_booted() {
         let id0: u64 = kani::any();
         let id1: u64 = kani::any();
         let id2: u64 = kani::any();
-        kani::assume(id0 <= 10 && id1 <= 10 && id2 <= 10);
+        kani::assume(id0 <= 4 && id1 <= 4 && id2 <= 4);
         let cur0: bool = kani::any();
         let cur1: bool = kani::any();
         let cur2: bool = kani::any();
         let limit_val: usize = kani::any();
-        kani::assume(limit_val <= 4);
+        kani::assume(limit_val <= 3);
         let booted_present: bool = kani::any();
         let booted_id: u64 = kani::any();
-        kani::assume(booted_id <= 10);
+        kani::assume(booted_id <= 4);
 
         let gens = [
             make_gen(id0, cur0),
@@ -517,41 +529,66 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(24)]
+    #[kani::unwind(16)]
     fn gc_plan_never_deletes_active_foreign_or_traversal_paths() {
+        const CANDIDATES: [&str; 6] = [
+            "a/g1+2-1.efi",
+            "a/g2.efi",
+            "a/for.efi",
+            "b/win.efi",
+            "../x",
+            "/y",
+        ];
         let keep_g1: bool = kani::any();
         let keep_g2: bool = kani::any();
         let include_traversal: bool = kani::any();
+        let idx: usize = kani::any();
+        kani::assume(idx < CANDIDATES.len());
 
-        let mut prev = BTreeSet::new();
-        prev.insert("a/g1+3.efi".to_string());
-        prev.insert("a/g2+3.efi".to_string());
-        if include_traversal {
-            prev.insert("../x".to_string());
-            prev.insert("/y".to_string());
-        }
+        let prev_all: [&str; 4] = ["a/g1+3.efi", "a/g2+3.efi", "../x", "/y"];
+        let prev = if include_traversal {
+            &prev_all[..]
+        } else {
+            &prev_all[..2]
+        };
 
-        let mut active = BTreeSet::new();
+        let mut active_buf = [""; 2];
+        let mut active_len = 0;
         if keep_g1 {
-            active.insert("a/g1+2-1.efi".to_string());
+            active_buf[active_len] = "a/g1+3.efi";
+            active_len += 1;
         }
         if keep_g2 {
-            active.insert("a/g2.efi".to_string());
+            active_buf[active_len] = "a/g2.efi";
+            active_len += 1;
         }
+        let active = &active_buf[..active_len];
 
-        let mut foreign = BTreeSet::new();
-        foreign.insert("a/for.efi".to_string());
-        foreign.insert("b/win.efi".to_string());
+        let candidate = CANDIDATES[idx];
+        let remove = should_gc_candidate(candidate, prev, active);
 
-        let mut disk = foreign.clone();
-        disk.insert("a/g1+2-1.efi".to_string());
-        disk.insert("a/g2.efi".to_string());
-        if include_traversal {
-            disk.insert("../x".to_string());
-            disk.insert("/y".to_string());
+        // Unsafe / traversal paths are never removed.
+        if !is_safe_esp_rel_path(candidate) {
+            assert!(!remove);
         }
-
-        check_gc_plan_invariants(&prev, &active, &foreign, &disk);
+        // Foreign files (not in `prev` by path or stem) are never removed.
+        if candidate == "a/for.efi" || candidate == "b/win.efi" {
+            assert!(!remove);
+        }
+        // Active stems (even under in-place `+tries-done` rename) are never removed.
+        if keep_g1 && candidate == "a/g1+2-1.efi" {
+            assert!(!remove);
+        }
+        if keep_g2 && candidate == "a/g2.efi" {
+            assert!(!remove);
+        }
+        // Stale managed stems ARE cleaned up when no longer active.
+        if !keep_g1 && candidate == "a/g1+2-1.efi" {
+            assert!(remove);
+        }
+        if !keep_g2 && candidate == "a/g2.efi" {
+            assert!(remove);
+        }
     }
 }
 

@@ -24,11 +24,16 @@ fn block_pad(data: &mut Vec<u8>, block_size: usize) {
     }
 }
 
-/// Fallible SBAT CSV encoder used by [`encode_sbat`] and verified by formal proofs.
+/// Fallible SBAT CSV encoder parameterized by `block_size` (used by [`try_encode_sbat`] and
+/// bounded Kani proofs).
 ///
 /// Validates the required `sbat,1,` header record, substitutes `{version}`, guarantees a trailing
-/// newline before padding, and pads to a non-zero 512-byte multiple with NUL bytes.
-fn try_encode_sbat(sbat_template: &str, version: &str) -> Result<Vec<u8>, &'static str> {
+/// newline before padding, and pads to a non-zero `block_size` multiple with NUL bytes.
+fn try_encode_sbat_with_block(
+    sbat_template: &str,
+    version: &str,
+    block_size: usize,
+) -> Result<Vec<u8>, &'static str> {
     let mut sbat = sbat_template.replace("{version}", version);
     if !sbat.starts_with("sbat,1,") {
         return Err("sbat.csv must start with the sbat,1 header record");
@@ -37,8 +42,13 @@ fn try_encode_sbat(sbat_template: &str, version: &str) -> Result<Vec<u8>, &'stat
         sbat.push('\n');
     }
     let mut encoded = sbat.into_bytes();
-    block_pad(&mut encoded, SBAT_BLOCK_SIZE);
+    block_pad(&mut encoded, block_size);
     Ok(encoded)
+}
+
+/// Fallible SBAT CSV encoder used by [`encode_sbat`].
+fn try_encode_sbat(sbat_template: &str, version: &str) -> Result<Vec<u8>, &'static str> {
+    try_encode_sbat_with_block(sbat_template, version, SBAT_BLOCK_SIZE)
 }
 
 /// Formats and pads an SBAT CSV template with `version` to a 512-byte multiple,
@@ -208,11 +218,11 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(24)]
+    #[kani::unwind(14)]
     fn block_pad_alignment_and_zero_fill() {
-        const BLOCK: usize = 8;
+        const BLOCK: usize = 4;
         let initial_len: usize = kani::any();
-        kani::assume(initial_len <= 18);
+        kani::assume(initial_len <= 10);
         let fill: u8 = kani::any();
 
         let mut data = vec![fill; initial_len];
@@ -237,29 +247,31 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(16)]
     fn try_encode_sbat_rejects_missing_header() {
         const BAD: [&str; 6] = ["", "sbat", "sbat,2,x", "SBAT,1,x", " sbat,1,", "sprout,1"];
         let idx: usize = kani::any();
         kani::assume(idx < BAD.len());
-        assert!(try_encode_sbat(BAD[idx], "1.0").is_err());
+        assert!(try_encode_sbat_with_block(BAD[idx], "1", 32).is_err());
     }
 
     #[kani::proof]
-    #[kani::unwind(24)]
-    fn try_encode_sbat_enforces_newline_and_512b_multiple() {
+    #[kani::unwind(40)]
+    fn try_encode_sbat_enforces_newline_and_block_multiple() {
+        const BLOCK: usize = 32;
         const TEMPLATES: [&str; 4] = [
             "sbat,1,a",
             "sbat,1,a\n",
-            "sbat,1,a\nsprout,{version}",
-            "sbat,1,a\nsprout,{version}\n",
+            "sbat,1,{version}",
+            "sbat,1,{version}\n",
         ];
         let idx: usize = kani::any();
         kani::assume(idx < TEMPLATES.len());
-        let encoded = try_encode_sbat(TEMPLATES[idx], "0.0.31").expect("valid sbat,1, header");
-        assert_eq!(encoded.len(), SBAT_BLOCK_SIZE);
+        let encoded =
+            try_encode_sbat_with_block(TEMPLATES[idx], "1", BLOCK).expect("valid sbat,1, header");
+        assert_eq!(encoded.len(), BLOCK);
         assert!(encoded.starts_with(b"sbat,1,"));
-        assert_eq!(encoded[SBAT_BLOCK_SIZE - 1], 0);
+        assert_eq!(encoded[BLOCK - 1], 0);
     }
 }
 

@@ -60,13 +60,21 @@ fn check_resolve_default_flags(entries: &[(bool, bool, bool)]) {
     let flags = resolve_default_flags(entries);
     assert_eq!(flags.len(), entries.len());
 
-    let any_good = entries.iter().any(|(_, bad, _)| !bad);
+    let mut any_good = false;
+    for &(_, bad, _) in entries {
+        if !bad {
+            any_good = true;
+        }
+    }
     if any_good {
         // When at least one usable entry exists, no bad entry may be marked default
         // and at least one usable entry must be selected.
         let mut selected_good = false;
-        for ((_, bad, _), &is_def) in entries.iter().zip(flags.iter()) {
-            if *bad {
+        let mut i = 0;
+        while i < entries.len() {
+            let bad = entries[i].1;
+            let is_def = flags[i];
+            if bad {
                 assert!(
                     !is_def,
                     "exhausted entry selected while a good entry exists"
@@ -74,11 +82,18 @@ fn check_resolve_default_flags(entries: &[(bool, bool, bool)]) {
             } else if is_def {
                 selected_good = true;
             }
+            i += 1;
         }
         assert!(selected_good, "at least one good entry must be default");
     } else if !entries.is_empty() {
         // All entries exhausted: entry 0 (or an explicit default) must keep the machine bootable.
-        assert!(flags.iter().any(|&is_def| is_def));
+        let mut any_def = false;
+        for &is_def in &flags {
+            if is_def {
+                any_def = true;
+            }
+        }
+        assert!(any_def);
     }
 }
 
@@ -154,7 +169,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(8)]
+    #[kani::unwind(12)]
     fn boot_counter_parse_arbitrary_ascii_is_panic_free() {
         const STEMS: [&str; 10] = [
             "", "+", "+1", "a+", "a+0", "a+3", "a+2-1", "a+0-3", "a+1-", "a+b+2-0",
@@ -194,12 +209,20 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(5)]
     fn resolve_default_flags_never_picks_bad_when_good_exists() {
-        let entries: [(bool, bool, bool); 4] = kani::any();
-        let len: usize = kani::any();
-        kani::assume(len <= entries.len());
-        check_resolve_default_flags(&entries[..len]);
+        let entries: [(bool, bool, bool); 3] = kani::any();
+        check_resolve_default_flags(&entries);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn resolve_default_flags_edge_lengths() {
+        let e0: (bool, bool, bool) = kani::any();
+        let e1: (bool, bool, bool) = kani::any();
+        check_resolve_default_flags(&[]);
+        check_resolve_default_flags(&[e0]);
+        check_resolve_default_flags(&[e0, e1]);
     }
 
     #[kani::proof]

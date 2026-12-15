@@ -355,16 +355,37 @@ impl BootCounter {
     /// The counters are plain decimals, without leading zeros, as systemd-boot writes them and
     /// as systemd-bless-boot can read them.
     pub fn render(&self, id: &str) -> String {
-        if self.tries_done == 0 {
-            format!("{}+{}", id, self.tries_left)
-        } else {
-            format!("{}+{}-{}", id, self.tries_left, self.tries_done)
+        let mut out = String::with_capacity(id.len() + 22);
+        out.push_str(id);
+        out.push('+');
+        push_u32_decimal(&mut out, self.tries_left);
+        if self.tries_done != 0 {
+            out.push('-');
+            push_u32_decimal(&mut out, self.tries_done);
         }
+        out
     }
 
     /// Whether the entry has run out of tries.
     pub fn is_bad(&self) -> bool {
         self.tries_left == 0
+    }
+}
+
+/// Appends the plain ASCII decimal representation of `value` to `out` without `core::fmt`.
+fn push_u32_decimal(out: &mut String, mut value: u32) {
+    let mut buf = [0u8; 10];
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    for &byte in &buf[pos..] {
+        out.push(byte as char);
     }
 }
 
