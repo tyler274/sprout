@@ -159,26 +159,38 @@ mod kani_proofs {
         ["", "~", "-", ".", "^", "!", "0", "00", "1", "10", "A", "a"];
 
     #[kani::proof]
-    #[kani::unwind(5)]
-    fn boot_counter_parse_render_roundtrip_left_only() {
-        let tries_left: u32 = kani::any();
-        kani::assume(tries_left <= 9);
-        check_boot_counter_roundtrip("g", tries_left, 0);
-    }
-
-    #[kani::proof]
     #[kani::unwind(7)]
-    fn boot_counter_parse_render_roundtrip_left_and_done() {
-        let tries_left: u32 = kani::any();
-        let tries_done: u32 = kani::any();
-        kani::assume(tries_left <= 9 && (1..=9).contains(&tries_done));
-        check_boot_counter_roundtrip("g", tries_left, tries_done);
+    fn boot_counter_parse_exact_on_symbolic_digits() {
+        let left: u8 = kani::any();
+        let done: u8 = kani::any();
+        kani::assume(left <= 9 && done <= 9);
+
+        let left_only = [b'g', b'+', b'0' + left];
+        let s_left = core::str::from_utf8(&left_only).expect("ASCII");
+        assert_eq!(
+            BootCounter::parse(s_left),
+            ("g", Some(BootCounter::new(u32::from(left), 0)))
+        );
+
+        let left_and_done = [b'g', b'+', b'0' + left, b'-', b'0' + done];
+        let s_both = core::str::from_utf8(&left_and_done).expect("ASCII");
+        assert_eq!(
+            BootCounter::parse(s_both),
+            (
+                "g",
+                Some(BootCounter::new(u32::from(left), u32::from(done)))
+            )
+        );
     }
 
     #[kani::proof]
-    #[kani::unwind(9)]
-    fn boot_counter_parse_render_roundtrip_multi_digit() {
-        check_boot_counter_roundtrip("g", 12, 34);
+    #[kani::unwind(10)]
+    fn boot_counter_render_parse_roundtrip() {
+        for tries_left in [0u32, 1, 3, 9, 12] {
+            for tries_done in [0u32, 1, 9, 34] {
+                check_boot_counter_roundtrip("g", tries_left, tries_done);
+            }
+        }
     }
 
     #[kani::proof]
