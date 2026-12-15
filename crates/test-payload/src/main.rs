@@ -49,7 +49,7 @@ static UKI_CMDLINE: [u8; 32] = *b"sprout.selftest=1 console=ttyS0\0";
 static UKI_UNAME: [u8; 20] = *b"6.12.0-sprout-test\0\0";
 
 /// PCRs queried directly via `TPM2_PCR_Read` for attestation checks.
-const INSPECTED_PCRS: [u32; 5] = [0, 4, 5, 7, 12];
+const INSPECTED_PCRS: [u32; 6] = [0, 4, 5, 7, 11, 12];
 
 /// Reads the UTF-16LE load options passed to this image by the bootloader.
 fn read_load_options() -> String {
@@ -91,6 +91,7 @@ fn report_bootloader_interface() {
     for (label, var) in [
         ("BLI_LOADER_INFO", "LoaderInfo"),
         ("BLI_ENTRY_SELECTED", "LoaderEntrySelected"),
+        ("BLI_BOOT_COUNT_PATH", "LoaderBootCountPath"),
         ("BLI_TPM2_ACTIVE_PCR_BANKS", "LoaderTpm2ActivePcrBanks"),
     ] {
         let value = BLI_VENDOR
@@ -143,6 +144,7 @@ fn report_tpm2() {
     let mut pcr4 = 0u32;
     let mut pcr5 = 0u32;
     let mut pcr7 = 0u32;
+    let mut pcr11 = 0u32;
     let mut pcr12 = 0u32;
 
     for event in log.iter() {
@@ -152,6 +154,7 @@ fn report_tpm2() {
             4 => pcr4 += 1,
             5 => pcr5 += 1,
             7 => pcr7 += 1,
+            11 => pcr11 += 1,
             12 => pcr12 += 1,
             _ => {}
         }
@@ -173,8 +176,8 @@ fn report_tpm2() {
     }
 
     info!(
-        "TCG2_SUMMARY total={} pcr4={} pcr5={} pcr7={} pcr12={}",
-        total, pcr4, pcr5, pcr7, pcr12
+        "TCG2_SUMMARY total={} pcr4={} pcr5={} pcr7={} pcr11={} pcr12={}",
+        total, pcr4, pcr5, pcr7, pcr11, pcr12
     );
 }
 

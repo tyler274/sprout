@@ -70,10 +70,14 @@ jobs:
           sbsigntool \
           swtpm
 
-    - name: build sprout, test payload, and nixos-tool
+    - name: build sprout, test payloads, and nixos-tool
       run: |
         cargo version
-        cargo build --target x86_64-unknown-uefi --bin sprout --bin sprout-test-payload
+        cargo build --target x86_64-unknown-uefi \
+          --bin sprout \
+          --bin sprout-test-payload \
+          --bin sprout-test-driver \
+          --bin sprout-test-fail-uki
         cargo build --manifest-path crates/nixos-tool/Cargo.toml
 
     - name: run headless secure boot and tpm2 harness
@@ -82,3 +86,4 @@ jobs:
       run: |
         ./hack/dev/secureboot/test.sh debug
         ./hack/dev/secureboot/test-nixos-tool.sh debug
+        ./hack/dev/secureboot/test-beyond-lanzaboote.sh debug

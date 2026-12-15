@@ -93,6 +93,16 @@ End-to-end headless OVMF (Secure Boot) + `swtpm` verification for the declarativ
 safe `configurationLimit` garbage collection, dual-kernel extra profiles, and live Secure Boot +
 PCR 5 measurement of the generated `sprout.toml` and `loader.conf`.
 
+### ./hack/dev/secureboot/test-beyond-lanzaboote.sh
+
+End-to-end headless OVMF (Secure Boot) + `swtpm` verification for multi-kernel signed profiles
+(Linux UKI + Moss + rescue), signed loadable EFI drivers (plus negative unsigned-driver rejection),
+live `systemd-bless-boot` (`+tries-done`) 1-try automatic fallback to a known-good generation, and
+TPM2 PCR 4/5/7/11/12 stability across upgrades and fallback.
+
+See [docs/security/tpm2-pcr-policy.md](docs/security/tpm2-pcr-policy.md) for the TPM2 PCR policy
+compatibility guide.
+
 ## Releasing
 
 Maintainers cut releases as described in [RELEASING.md](RELEASING.md).

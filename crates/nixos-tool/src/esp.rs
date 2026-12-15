@@ -1,4 +1,5 @@
-//! Atomic ESP file operations, ownership tracking, and safe `configurationLimit` GC.
+//! Atomic ESP file operations, ownership tracking, boot-counter variant resolution, and safe
+//! `configurationLimit` GC.
 
 use crate::manifest::GenerationSpec;
 use anyhow::{Context, Result};
@@ -15,7 +16,8 @@ pub const STATE_FILE_REL: &str = "EFI/sprout/managed-files.json";
 /// Persistent ownership and idempotency metadata stored on the ESP.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EspState {
-    /// Relative ESP path -> SHA-256 hex digest of the unsigned source artifact.
+    /// Relative ESP path (or canonical `stem:<dir>/<stem>`) -> SHA-256 hex digest of the unsigned
+    /// source artifact.
     #[serde(default)]
     pub source_digests: BTreeMap<String, String>,
     /// Set of relative ESP paths created and owned by `sprout-nixos-tool`.
@@ -51,6 +53,94 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     Ok(hex::encode(hasher.finalize()))
+}
+
+/// Parses a BLS Type #2 UKI filename (`<stem>.efi`, `<stem>+<tries>.efi`, or
+/// `<stem>+<tries>-<done>.efi`) and returns its canonical `<stem>` without extension or counter.
+pub fn parse_boot_counter_stem(file_name: &str) -> Option<&str> {
+    let lower = file_name.to_ascii_lowercase();
+    if !lower.ends_with(".efi") || file_name.len() <= 4 {
+        return None;
+    }
+    let without_ext = &file_name[..file_name.len() - 4];
+    if let Some((stem, counter)) = without_ext.rsplit_once('+')
+        && !stem.is_empty()
+        && is_valid_boot_counter(counter)
+    {
+        return Some(stem);
+    }
+    Some(without_ext)
+}
+
+fn is_valid_boot_counter(counter: &str) -> bool {
+    if let Some((left, done)) = counter.split_once('-') {
+        !left.is_empty()
+            && !done.is_empty()
+            && left.bytes().all(|b| b.is_ascii_digit())
+            && done.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        !counter.is_empty() && counter.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+/// Splits a relative ESP path (`EFI/Linux/foo+3.efi`) into `(parent_dir, stem)` when it refers to
+/// an `.efi` file.
+pub fn split_efi_parent_and_stem(rel: &str) -> Option<(String, String)> {
+    let (parent, file_name) = match rel.rsplit_once('/') {
+        Some((p, f)) => (p.to_string(), f),
+        None => (String::new(), rel),
+    };
+    let stem = parse_boot_counter_stem(file_name)?;
+    Some((parent, stem.to_string()))
+}
+
+/// Returns all `.efi` filenames in `dir` that match the canonical boot-counter `stem`.
+pub fn find_boot_counted_variants(dir: &Path, stem: &str) -> Result<Vec<String>> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut matches = Vec::new();
+    for entry in
+        fs::read_dir(dir).with_context(|| format!("unable to read directory {}", dir.display()))?
+    {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if parse_boot_counter_stem(&name) == Some(stem) {
+            matches.push(name);
+        }
+    }
+    matches.sort();
+    Ok(matches)
+}
+
+/// Resolves a recorded managed ESP relative path to its live path on disk, accounting for in-place
+/// `systemd-bless-boot` / Sprout boot-counter renames (e.g., `+3.efi` -> `+2-1.efi` -> `.efi`).
+pub fn resolve_existing_rel_path(esp_root: &Path, recorded_rel: &str) -> Result<Option<String>> {
+    if recorded_rel.starts_with('/') || recorded_rel.contains("..") {
+        return Ok(None);
+    }
+    if esp_root.join(recorded_rel).is_file() {
+        return Ok(Some(recorded_rel.to_string()));
+    }
+    let Some((parent, stem)) = split_efi_parent_and_stem(recorded_rel) else {
+        return Ok(None);
+    };
+    let dir = if parent.is_empty() {
+        esp_root.to_path_buf()
+    } else {
+        esp_root.join(&parent)
+    };
+    let variants = find_boot_counted_variants(&dir, &stem)?;
+    Ok(variants.into_iter().next().map(|name| {
+        if parent.is_empty() {
+            name
+        } else {
+            format!("{}/{}", parent, name)
+        }
+    }))
 }
 
 /// Atomically writes `data` to `target` by creating a sibling temp file, syncing it to disk,
@@ -137,27 +227,62 @@ pub fn select_kept_generations(
 }
 
 /// Garbage-collects stale files previously owned by `sprout-nixos-tool` that are no longer in
-/// `active_managed_files`. Foreign/untracked ESP files are never removed.
+/// `active_managed_files`, including boot-counter-renamed variants (`+tries-done`) of stale
+/// managed UKI stems. Foreign/untracked ESP files are never removed.
 pub fn gc_stale_managed_files(
     esp_root: &Path,
     previous_managed: &BTreeSet<String>,
     active_managed: &BTreeSet<String>,
     dry_run: bool,
 ) -> Result<Vec<PathBuf>> {
+    let active_stems: BTreeSet<(String, String)> = active_managed
+        .iter()
+        .filter_map(|rel| split_efi_parent_and_stem(rel))
+        .collect();
+
     let mut removed = Vec::new();
+    let mut seen_removed = BTreeSet::new();
+
     for rel in previous_managed.difference(active_managed) {
         // Refuse any path traversal or absolute path even if state file was corrupted.
         if rel.starts_with('/') || rel.contains("..") {
             continue;
         }
         let full = esp_root.join(rel);
-        if full.is_file() {
+        if full.is_file() && seen_removed.insert(full.clone()) {
             if !dry_run {
                 fs::remove_file(&full).with_context(|| {
                     format!("unable to remove stale ESP file {}", full.display())
                 })?;
             }
             removed.push(full);
+        }
+
+        // If a previously managed UKI was renamed in place by Sprout or `systemd-bless-boot`
+        // (e.g. `foo+3.efi` -> `foo+0-3.efi` or `foo.efi`) and its stem is no longer active,
+        // prune the renamed variant as well.
+        if let Some((parent, stem)) = split_efi_parent_and_stem(rel)
+            && !active_stems.contains(&(parent.clone(), stem.clone()))
+        {
+            let dir = if parent.is_empty() {
+                esp_root.to_path_buf()
+            } else {
+                esp_root.join(&parent)
+            };
+            for variant in find_boot_counted_variants(&dir, &stem)? {
+                let candidate = dir.join(&variant);
+                if candidate.is_file() && seen_removed.insert(candidate.clone()) {
+                    if !dry_run {
+                        fs::remove_file(&candidate).with_context(|| {
+                            format!(
+                                "unable to remove stale boot-counted ESP file {}",
+                                candidate.display()
+                            )
+                        })?;
+                    }
+                    removed.push(candidate);
+                }
+            }
         }
     }
     Ok(removed)
@@ -184,6 +309,7 @@ mod tests {
             uname: None,
             uki_stub: None,
             is_current,
+            boot_tries: None,
         }
     }
 
@@ -200,6 +326,31 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn parses_boot_counter_stems_accurately() {
+        assert_eq!(
+            parse_boot_counter_stem("nixos-generation-42.efi"),
+            Some("nixos-generation-42")
+        );
+        assert_eq!(
+            parse_boot_counter_stem("nixos-generation-42+3.efi"),
+            Some("nixos-generation-42")
+        );
+        assert_eq!(
+            parse_boot_counter_stem("nixos-generation-42+2-1.efi"),
+            Some("nixos-generation-42")
+        );
+        assert_eq!(
+            parse_boot_counter_stem("nixos-generation-42+0-3.efi"),
+            Some("nixos-generation-42")
+        );
+        assert_eq!(
+            parse_boot_counter_stem("custom+bad.efi"),
+            Some("custom+bad")
+        );
+        assert_eq!(parse_boot_counter_stem("not-efi.conf"), None);
     }
 
     #[test]
@@ -224,20 +375,21 @@ mod tests {
         let linux_dir = esp.join("EFI/Linux");
         fs::create_dir_all(&linux_dir).unwrap();
 
-        let stale = linux_dir.join("nixos-generation-1.efi");
-        let active = linux_dir.join("nixos-generation-2.efi");
+        let stale = linux_dir.join("nixos-generation-1+0-3.efi");
+        let active = linux_dir.join("nixos-generation-2+2-1.efi");
         let foreign = linux_dir.join("foreign-third-party.efi");
         fs::write(&stale, b"stale").unwrap();
         fs::write(&active, b"active").unwrap();
         fs::write(&foreign, b"foreign").unwrap();
 
+        // Previously recorded with initial `+3`, then renamed on disk by Sprout before GC.
         let prev: BTreeSet<String> = [
-            "EFI/Linux/nixos-generation-1.efi".to_string(),
-            "EFI/Linux/nixos-generation-2.efi".to_string(),
+            "EFI/Linux/nixos-generation-1+3.efi".to_string(),
+            "EFI/Linux/nixos-generation-2+3.efi".to_string(),
         ]
         .into_iter()
         .collect();
-        let curr: BTreeSet<String> = ["EFI/Linux/nixos-generation-2.efi".to_string()]
+        let curr: BTreeSet<String> = ["EFI/Linux/nixos-generation-2+2-1.efi".to_string()]
             .into_iter()
             .collect();
 

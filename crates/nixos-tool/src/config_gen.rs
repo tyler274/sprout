@@ -19,6 +19,40 @@ fn merge_toml_tables(base: &mut Map<String, Value>, overlay: &Map<String, Value>
     }
 }
 
+/// Computes `(sprout_default_entry, loader_conf_default)` with TPM2 PCR 5 stability awareness.
+///
+/// When `manifest.tpm2.stable_pcr5` is true and the active generation is the highest-numbered
+/// non-specialisation generation, we emit a wildcard pattern (`nixos-generation-*` /
+/// `nixos-generation-*.efi`) instead of hardcoding the generation number. Sprout's BLS version
+/// sorting picks the newest usable generation automatically and skips exhausted boot-counted
+/// entries (`+0-N`), keeping `sprout.toml`, `loader.conf`, and TPM2 PCR 5 byte-identical across
+/// upgrades and boot-counter fallbacks.
+fn resolve_default_entries(
+    manifest: &Manifest,
+    kept_generations: &[&GenerationSpec],
+) -> (Option<String>, Option<String>) {
+    if let Some(explicit) = &manifest.default_entry {
+        return (Some(explicit.clone()), Some(explicit.clone()));
+    }
+
+    let Some(current) = kept_generations.iter().find(|g| g.is_current) else {
+        return (None, None);
+    };
+
+    let highest_id = kept_generations.iter().map(|g| g.id).max();
+    if manifest.tpm2.stable_pcr5 && current.profile.is_none() && Some(current.id) == highest_id {
+        return (
+            Some("nixos-generation-*".to_string()),
+            Some("nixos-generation-*.efi".to_string()),
+        );
+    }
+
+    // Explicit rollback to an older generation, specialisation default, or stable_pcr5 disabled:
+    // pin the exact entry name (`sprout.toml` matches entry name without `.efi`; `loader.conf`
+    // matches entry id with `.efi`).
+    (Some(current.uki_stem()), Some(current.uki_filename()))
+}
+
 /// Renders a deterministic `version = 1` `sprout.toml` from `manifest` and the active
 /// `kept_generations`.
 pub fn render_sprout_toml(
@@ -40,14 +74,8 @@ pub fn render_sprout_toml(
         options.insert("bls-strict-mode".into(), Value::Boolean(true));
     }
 
-    // Default entry: explicit override, else the current NixOS UKI generation if present.
-    let default_entry = manifest.default_entry.clone().or_else(|| {
-        kept_generations
-            .iter()
-            .find(|g| g.is_current)
-            .map(|g| g.uki_filename())
-    });
-    if let Some(default_entry) = default_entry {
+    let (sprout_default, _) = resolve_default_entries(manifest, kept_generations);
+    if let Some(default_entry) = sprout_default {
         options.insert("default-entry".into(), Value::String(default_entry));
     }
     if !options.is_empty() {
@@ -105,9 +133,14 @@ pub fn render_sprout_toml(
         generators.insert("nixos-bls".into(), Value::Table(gen_decl));
     }
 
-    // Extra profiles (dual-kernel Linux + Moss, custom UEFI payloads).
+    // Extra profiles (dual-kernel Linux + Moss, rescue/ZFS-rollback, custom UEFI payloads).
+    // Profiles installed directly into \EFI\Linux\ (`install_as_bls_uki = true`) are discovered
+    // natively by the BLS Type #2 generator and do not need duplicate static entries here.
     let mut entries = Map::new();
     for profile in &manifest.extra_profiles {
+        if profile.install_as_bls_uki {
+            continue;
+        }
         let action_name = format!("profile-{}", profile.id);
         let mut chainload = Map::new();
         chainload.insert(
@@ -123,12 +156,12 @@ pub fn render_sprout_toml(
                 Value::Array(profile.options.iter().cloned().map(Value::String).collect()),
             );
         }
-        if profile.initrd.is_some() {
+        if profile.initrd.is_some() && !profile.embeds_initrd_in_uki() {
             chainload.insert(
                 "linux-initrd".into(),
                 Value::String(format!(
-                    "\\EFI\\sprout\\profiles\\sprout-profile-{}.initrd",
-                    profile.id
+                    "\\EFI\\sprout\\profiles\\{}.initrd",
+                    profile.esp_stem()
                 )),
             );
         }
@@ -136,8 +169,8 @@ pub fn render_sprout_toml(
             chainload.insert(
                 "devicetree".into(),
                 Value::String(format!(
-                    "\\EFI\\sprout\\profiles\\sprout-profile-{}.dtb",
-                    profile.id
+                    "\\EFI\\sprout\\profiles\\{}.dtb",
+                    profile.esp_stem()
                 )),
             );
         }
@@ -177,19 +210,21 @@ pub fn render_sprout_toml(
     toml::to_string_pretty(&Value::Table(root)).context("unable to render sprout.toml")
 }
 
-/// Renders `\loader\loader.conf` matching the configured timeout and default entry.
+/// Renders `\loader\loader.conf` matching the configured timeout, default entry, and
+/// `reboot-on-error` policy.
 pub fn render_loader_conf(manifest: &Manifest, kept_generations: &[&GenerationSpec]) -> String {
     let mut lines = Vec::new();
     if let Some(timeout) = manifest.timeout {
         lines.push(format!("timeout {}", timeout));
     }
-    if let Some(default_entry) = manifest.default_entry.clone().or_else(|| {
-        kept_generations
-            .iter()
-            .find(|g| g.is_current)
-            .map(|g| g.uki_filename())
-    }) {
+    let (_, loader_default) = resolve_default_entries(manifest, kept_generations);
+    if let Some(default_entry) = loader_default {
         lines.push(format!("default {}", default_entry));
+    }
+    if let Some(mode) = &manifest.boot_counting.reboot_on_error {
+        lines.push(format!("reboot-on-error {}", mode));
+    } else if manifest.boot_counting.enable {
+        lines.push("reboot-on-error auto".to_string());
     }
     if lines.is_empty() {
         lines.push("timeout 5".to_string());
@@ -201,17 +236,18 @@ pub fn render_loader_conf(manifest: &Manifest, kept_generations: &[&GenerationSp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{Arch, DriverSpec, ExtraProfileSpec};
+    use crate::manifest::{
+        Arch, BootCountingConfig, DriverSpec, ExtraProfileSpec, ProfileKind, Tpm2Config,
+    };
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    #[test]
-    fn generates_valid_sprout_toml_with_bls_drivers_and_extra_profiles() {
-        let gen42 = GenerationSpec {
-            id: 42,
+    fn make_gen(id: u64, is_current: bool) -> GenerationSpec {
+        GenerationSpec {
+            id,
             profile: None,
             title: "NixOS".into(),
-            version: "Generation 42".into(),
+            version: format!("Generation {}", id),
             sort_key: "nixos".into(),
             kernel: PathBuf::from("/k"),
             initrd: None,
@@ -221,9 +257,13 @@ mod tests {
             os_release: String::new(),
             uname: None,
             uki_stub: None,
-            is_current: true,
-        };
-        let manifest = Manifest {
+            is_current,
+            boot_tries: None,
+        }
+    }
+
+    fn base_manifest(generations: Vec<GenerationSpec>) -> Manifest {
+        Manifest {
             arch: Arch::X86_64,
             configuration_limit: Some(10),
             auto_generate_keys: false,
@@ -234,31 +274,61 @@ mod tests {
             menu_style: Some("graphical".into()),
             bls_strict_mode: false,
             default_entry: None,
+            boot_counting: BootCountingConfig::default(),
+            tpm2: Tpm2Config::default(),
             drivers: vec![DriverSpec {
                 name: "ext4".into(),
                 path: PathBuf::from("/drv/ext4.efi"),
                 provides: Some("filesystems".into()),
             }],
-            generations: vec![gen42.clone()],
+            generations,
             extra_profiles: vec![ExtraProfileSpec {
                 id: "moss".into(),
+                kind: ProfileKind::Moss,
                 title: "Moss Kernel (x86_64)".into(),
                 sort_key: Some("moss".into()),
-                efi_binary: PathBuf::from("/moss/moss.efi"),
+                efi_binary: Some(PathBuf::from("/moss/moss.efi")),
+                kernel: None,
                 options: vec!["console=ttyS0".into()],
                 initrd: None,
+                initrd_secrets_script: None,
+                microcode: vec![],
+                cmdline: String::new(),
+                os_release: String::new(),
+                uname: None,
+                uki_stub: None,
                 devicetree: None,
+                install_as_bls_uki: false,
+                boot_tries: None,
             }],
             extra_sprout_settings: BTreeMap::new(),
-        };
+        }
+    }
 
-        let rendered = render_sprout_toml(&manifest, &[&gen42]).unwrap();
-        let parsed: Value = toml::from_str(&rendered).expect("rendered sprout.toml must parse");
+    #[test]
+    fn generates_valid_sprout_toml_with_stable_pcr5_wildcard_across_upgrades() {
+        let gen42 = make_gen(42, true);
+        let gen43 = make_gen(43, true);
+        let gen42_old = make_gen(42, false);
+
+        let m1 = base_manifest(vec![gen42.clone()]);
+        let m2 = base_manifest(vec![gen42_old.clone(), gen43.clone()]);
+
+        let rendered_42 = render_sprout_toml(&m1, &[&gen42]).unwrap();
+        let rendered_43 = render_sprout_toml(&m2, &[&gen43, &gen42_old]).unwrap();
+        // PCR 5 stability: sprout.toml and loader.conf remain byte-for-byte identical on upgrade.
+        assert_eq!(rendered_42, rendered_43);
+        assert_eq!(
+            render_loader_conf(&m1, &[&gen42]),
+            render_loader_conf(&m2, &[&gen43, &gen42_old])
+        );
+
+        let parsed: Value = toml::from_str(&rendered_43).expect("rendered sprout.toml must parse");
         assert_eq!(parsed["version"].as_integer(), Some(1));
         assert_eq!(parsed["options"]["menu-timeout"].as_integer(), Some(3));
         assert_eq!(
             parsed["options"]["default-entry"].as_str(),
-            Some("nixos-generation-42.efi")
+            Some("nixos-generation-*")
         );
         assert_eq!(
             parsed["drivers"]["ext4"]["path"].as_str(),
@@ -272,5 +342,24 @@ mod tests {
             parsed["entries"]["profile-moss"]["title"].as_str(),
             Some("Moss Kernel (x86_64)")
         );
+    }
+
+    #[test]
+    fn pins_exact_generation_on_explicit_rollback_and_emits_reboot_on_error() {
+        let gen42 = make_gen(42, true);
+        let gen43 = make_gen(43, false);
+        let mut manifest = base_manifest(vec![gen42.clone(), gen43.clone()]);
+        manifest.boot_counting.enable = true;
+
+        let rendered = render_sprout_toml(&manifest, &[&gen43, &gen42]).unwrap();
+        let parsed: Value = toml::from_str(&rendered).unwrap();
+        assert_eq!(
+            parsed["options"]["default-entry"].as_str(),
+            Some("nixos-generation-42")
+        );
+
+        let loader_conf = render_loader_conf(&manifest, &[&gen43, &gen42]);
+        assert!(loader_conf.contains("default nixos-generation-42.efi\n"));
+        assert!(loader_conf.contains("reboot-on-error auto\n"));
     }
 }

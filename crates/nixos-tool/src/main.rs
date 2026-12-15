@@ -8,11 +8,14 @@ mod signing;
 mod uki;
 
 use crate::config_gen::{render_loader_conf, render_sprout_toml};
-use crate::esp::{EspState, gc_stale_managed_files, select_kept_generations, write_bytes_atomic};
+use crate::esp::{
+    EspState, find_boot_counted_variants, gc_stale_managed_files, resolve_existing_rel_path,
+    select_kept_generations, sha256_file, write_bytes_atomic,
+};
 use crate::manifest::Manifest;
 use crate::pki::PkiBundle;
-use crate::signing::{sign_and_install_idempotent, verify_pe_signature};
-use crate::uki::prepare_unsigned_uki;
+use crate::signing::{SignOutcome, sign_and_install_idempotent, verify_pe_signature};
+use crate::uki::{prepare_unsigned_profile, prepare_unsigned_uki};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -144,6 +147,72 @@ fn maybe_register_efibootmgr(args: &InstallArgs, manifest: &Manifest) {
     );
 }
 
+/// Installs and signs a BLS Type #2 UKI under `EFI/Linux/` while preserving any live
+/// `systemd-bless-boot` / Sprout boot-counter state on disk (`.efi`, `+tries.efi`, `+tries-done.efi`)
+/// whenever the unsigned UKI source digest is unchanged and its signature verifies cleanly.
+#[allow(clippy::too_many_arguments)]
+fn install_bls_uki_with_boot_counting(
+    esp: &Path,
+    unsigned_uki: &Path,
+    stem: &str,
+    default_filename: &str,
+    pki: &PkiBundle,
+    prev_digests: &BTreeMap<String, String>,
+    new_digests: &mut BTreeMap<String, String>,
+    dry_run: bool,
+) -> Result<(String, SignOutcome)> {
+    let linux_dir = esp.join("EFI/Linux");
+    let stem_key = format!("stem:EFI/Linux/{}", stem);
+    let source_digest = sha256_file(unsigned_uki)?;
+    let existing_variants = find_boot_counted_variants(&linux_dir, stem)?;
+
+    // If an existing variant on disk matches the unchanged source digest and passes sbverify,
+    // keep its exact boot-counter filename intact (do not reset blessed or failed boot counters).
+    if existing_variants.len() == 1 {
+        let existing_rel = format!("EFI/Linux/{}", existing_variants[0]);
+        let existing_dst = esp.join(&existing_rel);
+        let digest_matches = prev_digests.get(&existing_rel) == Some(&source_digest)
+            || prev_digests.get(&stem_key) == Some(&source_digest);
+        if digest_matches && verify_pe_signature(&existing_dst, pki)? {
+            new_digests.insert(existing_rel.clone(), source_digest.clone());
+            new_digests.insert(stem_key, source_digest);
+            return Ok((existing_rel, SignOutcome::SkippedUpToDate));
+        }
+    }
+
+    let target_rel = format!("EFI/Linux/{}", default_filename);
+    let target_dst = esp.join(&target_rel);
+    let outcome = sign_and_install_idempotent(
+        unsigned_uki,
+        &target_dst,
+        &target_rel,
+        pki,
+        prev_digests,
+        new_digests,
+        dry_run,
+    )?;
+    new_digests.insert(stem_key, source_digest);
+
+    // Ensure no duplicate boot-counter variants for the same stem coexist under EFI/Linux/.
+    if !dry_run {
+        for variant in existing_variants {
+            if variant != default_filename {
+                let stale = linux_dir.join(&variant);
+                if stale.is_file() {
+                    fs::remove_file(&stale).with_context(|| {
+                        format!(
+                            "unable to remove superseded boot-counter variant {}",
+                            stale.display()
+                        )
+                    })?;
+                }
+            }
+        }
+    }
+
+    Ok((target_rel, outcome))
+}
+
 /// Executes the declarative install, signing, config generation, and safe GC flow.
 fn run_install(args: &InstallArgs) -> Result<()> {
     let manifest = load_manifest(&args.config)?;
@@ -201,13 +270,20 @@ fn run_install(args: &InstallArgs) -> Result<()> {
 
     let uki_res = (|| -> Result<()> {
         for gen_spec in &kept {
-            let rel = format!("EFI/Linux/{}", gen_spec.uki_filename());
-            let dst = args.esp.join(&rel);
+            let initial_tries = gen_spec.boot_tries.or_else(|| {
+                manifest
+                    .boot_counting
+                    .enable
+                    .then_some(manifest.boot_counting.tries)
+            });
+            let stem = gen_spec.uki_stem();
+            let default_name = gen_spec.uki_filename_with_tries(initial_tries);
             let unsigned_uki = prepare_unsigned_uki(gen_spec, &uki_work_dir)?;
-            let outcome = sign_and_install_idempotent(
+            let (rel, outcome) = install_bls_uki_with_boot_counting(
+                &args.esp,
                 &unsigned_uki,
-                &dst,
-                &rel,
+                &stem,
+                &default_name,
                 &pki,
                 &prev_state.source_digests,
                 &mut new_digests,
@@ -216,49 +292,69 @@ fn run_install(args: &InstallArgs) -> Result<()> {
             active_managed.insert(rel.clone());
             println!("[uki] {} ({:?})", rel, outcome);
         }
+
+        // 4. Sign and install extra profiles (Linux UKI, Moss x86_64 EFI/UKI, rescue/ZFS-rollback).
+        for profile in &manifest.extra_profiles {
+            let unsigned_bin = prepare_unsigned_profile(profile, &uki_work_dir)?;
+            if profile.install_as_bls_uki {
+                let stem = profile.esp_stem();
+                let default_name = profile.esp_efi_filename_with_tries(profile.boot_tries);
+                let (rel, outcome) = install_bls_uki_with_boot_counting(
+                    &args.esp,
+                    &unsigned_bin,
+                    &stem,
+                    &default_name,
+                    &pki,
+                    &prev_state.source_digests,
+                    &mut new_digests,
+                    args.dry_run,
+                )?;
+                active_managed.insert(rel.clone());
+                println!("[profile] {} ({:?})", rel, outcome);
+            } else {
+                let rel = format!("EFI/sprout/profiles/{}", profile.esp_efi_filename());
+                let dst = args.esp.join(&rel);
+                let outcome = sign_and_install_idempotent(
+                    &unsigned_bin,
+                    &dst,
+                    &rel,
+                    &pki,
+                    &prev_state.source_digests,
+                    &mut new_digests,
+                    args.dry_run,
+                )?;
+                active_managed.insert(rel.clone());
+                println!("[profile] {} ({:?})", rel, outcome);
+
+                if let Some(initrd) = &profile.initrd
+                    && !profile.embeds_initrd_in_uki()
+                {
+                    let initrd_rel = format!("EFI/sprout/profiles/{}.initrd", profile.esp_stem());
+                    if !args.dry_run {
+                        let bytes = fs::read(initrd).with_context(|| {
+                            format!("unable to read profile initrd {}", initrd.display())
+                        })?;
+                        write_bytes_atomic(&args.esp.join(&initrd_rel), &bytes)?;
+                    }
+                    active_managed.insert(initrd_rel);
+                }
+
+                if let Some(dtb) = &profile.devicetree {
+                    let dtb_rel = format!("EFI/sprout/profiles/{}.dtb", profile.esp_stem());
+                    if !args.dry_run {
+                        let bytes = fs::read(dtb).with_context(|| {
+                            format!("unable to read profile devicetree {}", dtb.display())
+                        })?;
+                        write_bytes_atomic(&args.esp.join(&dtb_rel), &bytes)?;
+                    }
+                    active_managed.insert(dtb_rel);
+                }
+            }
+        }
         Ok(())
     })();
     let _ = fs::remove_dir_all(&uki_work_dir);
     uki_res?;
-
-    // 4. Sign and install extra profiles (e.g., dual-kernel Moss profile).
-    for profile in &manifest.extra_profiles {
-        let rel = format!("EFI/sprout/profiles/{}", profile.esp_efi_filename());
-        let dst = args.esp.join(&rel);
-        let outcome = sign_and_install_idempotent(
-            &profile.efi_binary,
-            &dst,
-            &rel,
-            &pki,
-            &prev_state.source_digests,
-            &mut new_digests,
-            args.dry_run,
-        )?;
-        active_managed.insert(rel.clone());
-        println!("[profile] {} ({:?})", rel, outcome);
-
-        if let Some(initrd) = &profile.initrd {
-            let initrd_rel = format!("EFI/sprout/profiles/sprout-profile-{}.initrd", profile.id);
-            if !args.dry_run {
-                let bytes = fs::read(initrd).with_context(|| {
-                    format!("unable to read profile initrd {}", initrd.display())
-                })?;
-                write_bytes_atomic(&args.esp.join(&initrd_rel), &bytes)?;
-            }
-            active_managed.insert(initrd_rel);
-        }
-
-        if let Some(dtb) = &profile.devicetree {
-            let dtb_rel = format!("EFI/sprout/profiles/sprout-profile-{}.dtb", profile.id);
-            if !args.dry_run {
-                let bytes = fs::read(dtb).with_context(|| {
-                    format!("unable to read profile devicetree {}", dtb.display())
-                })?;
-                write_bytes_atomic(&args.esp.join(&dtb_rel), &bytes)?;
-            }
-            active_managed.insert(dtb_rel);
-        }
-    }
 
     // 5. Atomically write sprout.toml and loader/loader.conf.
     let sprout_toml = render_sprout_toml(&manifest, &kept)?;
@@ -270,7 +366,8 @@ fn run_install(args: &InstallArgs) -> Result<()> {
     active_managed.insert("sprout.toml".into());
     active_managed.insert("loader/loader.conf".into());
 
-    // 6. Garbage-collect stale managed files without touching foreign ESP files.
+    // 6. Garbage-collect stale managed files (including renamed boot-counted UKIs) without touching
+    // foreign ESP files.
     let removed = gc_stale_managed_files(
         &args.esp,
         &prev_state.managed_files,
@@ -296,7 +393,8 @@ fn run_install(args: &InstallArgs) -> Result<()> {
     Ok(())
 }
 
-/// Verifies every managed `.efi` binary on `esp` against `pki.db_cert`.
+/// Verifies every managed `.efi` binary on `esp` against `pki.db_cert`, resolving any in-place
+/// `systemd-bless-boot` boot-counter renames (`+tries-done` or blessed `.efi`).
 fn run_verify(esp: &Path, pki_root: &Path) -> Result<()> {
     let pki = PkiBundle::discover(pki_root)?;
     let state = EspState::load(esp)?;
@@ -307,17 +405,17 @@ fn run_verify(esp: &Path, pki_root: &Path) -> Result<()> {
         if !rel.to_ascii_lowercase().ends_with(".efi") {
             continue;
         }
-        let full = esp.join(rel);
         checked += 1;
-        if !full.is_file() {
+        let Some(live_rel) = resolve_existing_rel_path(esp, rel)? else {
             eprintln!("MISSING: {}", rel);
             failed += 1;
             continue;
-        }
+        };
+        let full = esp.join(&live_rel);
         if verify_pe_signature(&full, &pki)? {
-            println!("OK: {}", rel);
+            println!("OK: {}", live_rel);
         } else {
-            eprintln!("INVALID SIGNATURE: {}", rel);
+            eprintln!("INVALID SIGNATURE: {}", live_rel);
             failed += 1;
         }
     }
@@ -402,7 +500,9 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{Arch, ExtraProfileSpec, GenerationSpec};
+    use crate::manifest::{
+        Arch, BootCountingConfig, ExtraProfileSpec, GenerationSpec, ProfileKind, Tpm2Config,
+    };
     use crate::signing::SignOutcome;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -429,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn idempotent_signing_and_safe_gc_with_ephemeral_pki() {
+    fn idempotent_signing_boot_counting_and_safe_gc_with_ephemeral_pki() {
         if !cmd_exists("sbsign") || !cmd_exists("sbverify") || !cmd_exists("openssl") {
             return;
         }
@@ -472,7 +572,7 @@ mod tests {
         let foreign = esp_dir.join("EFI/Linux/foreign.efi");
         fs::write(&foreign, b"foreign-binary").unwrap();
 
-        let make_gen = |id: u64, is_current: bool| GenerationSpec {
+        let make_gen = |id: u64, is_current: bool, boot_tries: Option<u32>| GenerationSpec {
             id,
             profile: None,
             title: "NixOS".into(),
@@ -487,6 +587,7 @@ mod tests {
             uname: None,
             uki_stub: None,
             is_current,
+            boot_tries,
         };
 
         let manifest_path = work.join("manifest.json");
@@ -501,16 +602,32 @@ mod tests {
             menu_style: None,
             bls_strict_mode: false,
             default_entry: None,
+            boot_counting: BootCountingConfig {
+                enable: true,
+                tries: 3,
+                reboot_on_error: Some("auto".into()),
+            },
+            tpm2: Tpm2Config::default(),
             drivers: vec![],
-            generations: vec![make_gen(1, false), make_gen(2, true)],
+            generations: vec![make_gen(1, false, Some(0)), make_gen(2, true, None)],
             extra_profiles: vec![ExtraProfileSpec {
                 id: "moss".into(),
+                kind: ProfileKind::Moss,
                 title: "Moss Kernel".into(),
                 sort_key: Some("moss".into()),
-                efi_binary: sample_efi.clone(),
+                efi_binary: Some(sample_efi.clone()),
+                kernel: None,
                 options: vec!["console=ttyS0".into()],
                 initrd: None,
+                initrd_secrets_script: None,
+                microcode: vec![],
+                cmdline: String::new(),
+                os_release: String::new(),
+                uname: None,
+                uki_stub: None,
                 devicetree: None,
+                install_as_bls_uki: false,
+                boot_tries: None,
             }],
             extra_sprout_settings: BTreeMap::new(),
         };
@@ -530,10 +647,10 @@ mod tests {
             no_efibootmgr: true,
         };
 
-        // First install: keeps gen 2 (current, limit=1) AND gen 1 (booted).
+        // First install: gen 1 installed blessed (`boot_tries=0`), gen 2 installed with `+3`.
         run_install(&install_args).unwrap();
         assert!(esp_dir.join("EFI/Linux/nixos-generation-1.efi").is_file());
-        assert!(esp_dir.join("EFI/Linux/nixos-generation-2.efi").is_file());
+        assert!(esp_dir.join("EFI/Linux/nixos-generation-2+3.efi").is_file());
         assert!(
             esp_dir
                 .join("EFI/sprout/profiles/sprout-profile-moss.efi")
@@ -542,30 +659,45 @@ mod tests {
         assert!(foreign.is_file());
         run_verify(&esp_dir, &pki_dir).unwrap();
 
-        // Second install: verify idempotent skip via SignOutcome.
+        // Simulate Sprout decrementing gen 2 (`+3` -> `+2-1`): verify and re-install must preserve
+        // `+2-1` without resetting the counter or re-signing.
+        fs::rename(
+            esp_dir.join("EFI/Linux/nixos-generation-2+3.efi"),
+            esp_dir.join("EFI/Linux/nixos-generation-2+2-1.efi"),
+        )
+        .unwrap();
+        run_verify(&esp_dir, &pki_dir).unwrap();
+
         let pki = PkiBundle::discover(&pki_dir).unwrap();
         let state = EspState::load(&esp_dir).unwrap();
         let mut new_digests = BTreeMap::new();
-        let outcome = sign_and_install_idempotent(
+        let (rel, outcome) = install_bls_uki_with_boot_counting(
+            &esp_dir,
             &sample_efi,
-            &esp_dir.join("EFI/Linux/nixos-generation-2.efi"),
-            "EFI/Linux/nixos-generation-2.efi",
+            "nixos-generation-2",
+            "nixos-generation-2+3.efi",
             &pki,
             &state.source_digests,
             &mut new_digests,
             false,
         )
         .unwrap();
+        assert_eq!(rel, "EFI/Linux/nixos-generation-2+2-1.efi");
         assert_eq!(outcome, SignOutcome::SkippedUpToDate);
 
-        // Now boot switched to gen 2: gen 1 should be garbage-collected while foreign.efi stays!
+        // Now boot switched to gen 2: gen 1 is garbage-collected while gen 2 (`+2-1`) and
+        // foreign.efi stay intact.
         let install_args_gc = InstallArgs {
             current_generation: Some(2),
             ..install_args
         };
         run_install(&install_args_gc).unwrap();
         assert!(!esp_dir.join("EFI/Linux/nixos-generation-1.efi").exists());
-        assert!(esp_dir.join("EFI/Linux/nixos-generation-2.efi").is_file());
+        assert!(
+            esp_dir
+                .join("EFI/Linux/nixos-generation-2+2-1.efi")
+                .is_file()
+        );
         assert!(foreign.is_file());
 
         let _ = fs::remove_dir_all(&work);

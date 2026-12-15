@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use edera_sprout_config::drivers::{DriverDeclaration, DriverProvides};
 use eficore::loader::source::ImageSource;
 use eficore::loader::{ImageLoadRequest, ImageLoader};
-use log::info;
+use log::{info, warn};
 use uefi::boot::SearchType;
 use uefi::proto::media::block::BlockIO;
 use uefi::proto::media::disk::{DiskIo, DiskIo2};
@@ -35,8 +35,14 @@ fn load_driver(context: Rc<SproutContext>, driver: &DriverDeclaration) -> Result
 
     // Start the driver image, this is expected to return control to sprout.
     // There is no guarantee that the driver will actually return control as it is
-    // just a standard EFI image.
-    uefi::boot::start_image(*image.handle()).context("unable to start driver image")?;
+    // just a standard EFI image. If starting fails, unload the image cleanly so
+    // it does not remain resident in memory.
+    if let Err(error) = uefi::boot::start_image(*image.handle()) {
+        if let Err(unload_err) = uefi::boot::unload_image(*image.handle()) {
+            warn!("unable to unload failed driver image: {}", unload_err);
+        }
+        return Err(error).context("unable to start driver image");
+    }
 
     Ok(())
 }
@@ -102,6 +108,7 @@ pub fn load(
     // Load all the drivers in no particular order.
     for (name, driver) in drivers {
         load_driver(context.clone(), driver).context(format!("unable to load driver: {}", name))?;
+        info!("loaded driver: {}", name);
     }
 
     // Reconnect everything if any driver can provide anything, otherwise only storage.

@@ -47,6 +47,22 @@ let
       sort_key = cfg.sortKey;
       uki_stub = if cfg.ukiStub != null then toString cfg.ukiStub else defaultUkiStub;
       microcode = microcodeImages;
+      boot_counting = {
+        enable = cfg.bootCounting.enable;
+        tries = cfg.bootCounting.tries;
+        reboot_on_error = cfg.bootCounting.rebootOnError;
+      };
+      tpm2 = {
+        stable_pcr5 = cfg.tpm2.stablePcr5;
+      };
+      rescue_profile = {
+        enable = cfg.rescueProfile.enable;
+        id = cfg.rescueProfile.id;
+        title = cfg.rescueProfile.title;
+        sort_key = cfg.rescueProfile.sortKey;
+        extra_kernel_params = cfg.rescueProfile.extraKernelParams;
+        install_as_bls_uki = cfg.rescueProfile.installAsBlsUki;
+      };
       drivers = lib.mapAttrsToList (name: drv: {
         inherit name;
         path = toString drv.path;
@@ -54,12 +70,29 @@ let
       }) cfg.drivers;
       extra_profiles = lib.mapAttrsToList (id: prof: {
         inherit id;
+        kind = prof.kind;
         title = prof.title;
         sort_key = prof.sortKey;
-        efi_binary = toString prof.efiBinary;
+        efi_binary = if prof.efiBinary != null then toString prof.efiBinary else null;
+        kernel = if prof.kernel != null then toString prof.kernel else null;
         options = prof.options;
         initrd = if prof.initrd != null then toString prof.initrd else null;
+        initrd_secrets_script =
+          if prof.initrdSecretsScript != null then toString prof.initrdSecretsScript else null;
+        microcode = map toString prof.microcode;
+        cmdline = prof.cmdline;
+        os_release = prof.osRelease;
+        uname = prof.uname;
+        uki_stub =
+          if prof.ukiStub != null then
+            toString prof.ukiStub
+          else if prof.kernel != null && prof.efiBinary == null then
+            (if cfg.ukiStub != null then toString cfg.ukiStub else defaultUkiStub)
+          else
+            null;
         devicetree = if prof.devicetree != null then toString prof.devicetree else null;
+        install_as_bls_uki = prof.installAsBlsUki;
+        boot_tries = prof.bootTries;
       }) cfg.extraProfiles;
       extra_sprout_settings = cfg.settings;
     }
@@ -126,6 +159,34 @@ let
         }
 
 
+    def synthesize_rescue_profile(static_cfg, default_gen):
+        rescue = static_cfg.get("rescue_profile", {})
+        if not rescue.get("enable") or default_gen is None:
+            return None
+        extra_params = " ".join(rescue.get("extra_kernel_params", []))
+        base_cmdline = default_gen.get("cmdline", "")
+        cmdline = f"{base_cmdline} {extra_params}".strip()
+        return {
+            "id": rescue["id"],
+            "kind": "rescue",
+            "title": rescue["title"],
+            "sort_key": rescue.get("sort_key"),
+            "efi_binary": None,
+            "kernel": default_gen["kernel"],
+            "options": [],
+            "initrd": default_gen.get("initrd"),
+            "initrd_secrets_script": default_gen.get("initrd_secrets_script"),
+            "microcode": default_gen.get("microcode", []),
+            "cmdline": cmdline,
+            "os_release": f'ID=nixos-rescue\nPRETTY_NAME="{rescue["title"]}"\n',
+            "uname": default_gen.get("uname"),
+            "uki_stub": default_gen.get("uki_stub"),
+            "devicetree": None,
+            "install_as_bls_uki": rescue.get("install_as_bls_uki", False),
+            "boot_tries": None,
+        }
+
+
     def main():
         if len(sys.argv) < 2:
             sys.stderr.write("usage: install-sprout-bootloader <toplevel>\n")
@@ -144,6 +205,7 @@ let
         generations = []
         booted_gen_id = None
         seen_default = False
+        default_gen = None
         pattern = re.compile(r"system-(\d+)-link$")
 
         for link in sorted(glob.glob("/nix/var/nix/profiles/system-*-link")):
@@ -162,9 +224,12 @@ let
             if not doc or "org.nixos.bootspec.v1" not in doc:
                 continue
             v1 = doc["org.nixos.bootspec.v1"]
-            generations.append(
-                gen_from_bootspec(gen_id, None, toplevel, v1, static_cfg, is_current)
+            gen_entry = gen_from_bootspec(
+                gen_id, None, toplevel, v1, static_cfg, is_current
             )
+            generations.append(gen_entry)
+            if is_current:
+                default_gen = gen_entry
             for spec_name, spec_doc in doc.get("org.nixos.specialisation.v1", {}).items():
                 spec_v1 = spec_doc.get("org.nixos.bootspec.v1")
                 if spec_v1:
@@ -179,11 +244,17 @@ let
             if doc and "org.nixos.bootspec.v1" in doc:
                 next_id = max((g["id"] for g in generations), default=0) + 1
                 v1 = doc["org.nixos.bootspec.v1"]
-                generations.append(
-                    gen_from_bootspec(
-                        next_id, None, default_toplevel, v1, static_cfg, True
-                    )
+                default_gen = gen_from_bootspec(
+                    next_id, None, default_toplevel, v1, static_cfg, True
                 )
+                generations.append(default_gen)
+
+        extra_profiles = list(static_cfg["extra_profiles"])
+        rescue_entry = synthesize_rescue_profile(static_cfg, default_gen)
+        if rescue_entry is not None and not any(
+            p.get("id") == rescue_entry["id"] for p in extra_profiles
+        ):
+            extra_profiles.append(rescue_entry)
 
         manifest = {
             "arch": static_cfg["arch"],
@@ -196,9 +267,11 @@ let
             "menu_style": static_cfg["menu_style"],
             "bls_strict_mode": static_cfg["bls_strict_mode"],
             "default_entry": static_cfg["default_entry"],
+            "boot_counting": static_cfg["boot_counting"],
+            "tpm2": static_cfg["tpm2"],
             "drivers": static_cfg["drivers"],
             "generations": generations,
-            "extra_profiles": static_cfg["extra_profiles"],
+            "extra_profiles": extra_profiles,
             "extra_sprout_settings": static_cfg["extra_sprout_settings"],
         }
 
@@ -308,6 +381,97 @@ in
       };
     };
 
+    bootCounting = {
+      enable = lib.mkEnableOption ''
+        systemd-bless-boot boot counting (`+tries-done`) with automatic fallback to the last
+        known-good generation on failed boot
+      '';
+
+      tries = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 3;
+        description = ''
+          Number of boot attempts granted to each newly installed UKI generation before Sprout
+          treats it as failed and falls back automatically.
+        '';
+      };
+
+      rebootOnError = lib.mkOption {
+        type = lib.types.nullOr (
+          lib.types.enum [
+            "no"
+            "auto"
+            "yes"
+          ]
+        );
+        default = null;
+        description = ''
+          Optional `reboot-on-error` directive written to `\loader\loader.conf`. When `null` and
+          `boot.sprout.bootCounting.enable` is true, defaults to `"auto"`.
+        '';
+      };
+
+      enableBlessBootService = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Ensure `systemd-bless-boot.service` runs after `boot-complete.target` so successful boots
+          rename the active UKI to drop its `+tries-done` suffix.
+        '';
+      };
+    };
+
+    tpm2 = {
+      stablePcr5 = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Emit wildcard `nixos-generation-*` default patterns when the active generation is the
+          newest generation so `sprout.toml` and `loader.conf` stay byte-identical across upgrades
+          and boot-counter fallbacks, preventing TPM2 PCR 5 drift for ZFS/LUKS auto-unlock.
+        '';
+      };
+    };
+
+    rescueProfile = {
+      enable = lib.mkEnableOption ''
+        signed NixOS rescue / ZFS-rollback UKI profile synthesized from the active generation
+      '';
+
+      id = lib.mkOption {
+        type = lib.types.str;
+        default = "rescue";
+        description = "Identifier for the synthesized rescue profile.";
+      };
+
+      title = lib.mkOption {
+        type = lib.types.str;
+        default = "NixOS Rescue / ZFS Rollback";
+        description = "Display title for the rescue profile in Sprout's boot menu.";
+      };
+
+      sortKey = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = "zzz-rescue";
+        description = "Sort key placing the rescue profile after normal generations.";
+      };
+
+      extraKernelParams = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [
+          "boot.shell_on_fail"
+          "systemd.unit=rescue.target"
+        ];
+        description = "Extra kernel command-line parameters appended to the rescue UKI.";
+      };
+
+      installAsBlsUki = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Install the rescue UKI directly into `EFI/Linux/` for BLS autodiscovery.";
+      };
+    };
+
     sortKey = lib.mkOption {
       type = lib.types.str;
       default = "nixos";
@@ -376,13 +540,34 @@ in
       type = lib.types.attrsOf (
         lib.types.submodule {
           options = {
+            kind = lib.mkOption {
+              type = lib.types.enum [
+                "efi"
+                "linux-uki"
+                "moss"
+                "rescue"
+              ];
+              default = "efi";
+              description = "Profile kind (`efi`, `linux-uki`, `moss`, or `rescue`).";
+            };
             title = lib.mkOption {
               type = lib.types.str;
               description = "Display title for this profile in Sprout's boot menu.";
             };
             efiBinary = lib.mkOption {
-              type = lib.types.path;
-              description = "PE/EFI binary or UKI (e.g., Moss kernel EFI stub) to sign and install.";
+              type = lib.types.nullOr lib.types.path;
+              default = null;
+              description = ''
+                Pre-built PE/EFI binary or UKI (e.g., Moss kernel `x86_64` EFI/UKI or custom rescue
+                binary) to sign and install. Mutually optional with `kernel`.
+              '';
+            };
+            kernel = lib.mkOption {
+              type = lib.types.nullOr lib.types.path;
+              default = null;
+              description = ''
+                Linux kernel image used to assemble a signed UKI when `efiBinary` is not specified.
+              '';
             };
             sortKey = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
@@ -397,12 +582,55 @@ in
             initrd = lib.mkOption {
               type = lib.types.nullOr lib.types.path;
               default = null;
-              description = "Optional initrd file copied to the ESP for this profile.";
+              description = "Optional initrd file (embedded in UKI when assembling from `kernel`).";
+            };
+            initrdSecretsScript = lib.mkOption {
+              type = lib.types.nullOr lib.types.path;
+              default = null;
+              description = "Optional NixOS `append-initrd-secrets` script for assembled UKIs.";
+            };
+            microcode = lib.mkOption {
+              type = lib.types.listOf lib.types.path;
+              default = [ ];
+              description = "Optional microcode CPIO archives prepended when assembling a UKI.";
+            };
+            cmdline = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = "Kernel command line embedded into `.cmdline` when assembling a UKI.";
+            };
+            osRelease = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = "Optional `/etc/os-release` text embedded into `.osrel`.";
+            };
+            uname = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              description = "Optional kernel release string embedded into `.uname`.";
+            };
+            ukiStub = lib.mkOption {
+              type = lib.types.nullOr lib.types.path;
+              default = null;
+              description = "Optional systemd-stub PE binary for assembled UKI profiles.";
             };
             devicetree = lib.mkOption {
               type = lib.types.nullOr lib.types.path;
               default = null;
               description = "Optional devicetree blob (ignored by Sprout when Secure Boot is enabled).";
+            };
+            installAsBlsUki = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = ''
+                Install directly under `EFI/Linux/` for BLS Type #2 autodiscovery instead of
+                emitting a static `[entries.profile-<name>]` section in `sprout.toml`.
+              '';
+            };
+            bootTries = lib.mkOption {
+              type = lib.types.nullOr lib.types.ints.unsigned;
+              default = null;
+              description = "Optional boot-counter tries when `installAsBlsUki` is enabled.";
             };
           };
         }
@@ -410,7 +638,8 @@ in
       default = { };
       description = ''
         Additional signed EFI/UKI boot profiles installed alongside NixOS Linux generations
-        (for example, dual-kernel Linux + Moss boot profiles).
+        (supporting signed Linux UKIs, signed `moss-kernel` `x86_64` EFI/UKI entries, and signed
+        rescue/ZFS-rollback entries in one unified `sprout.toml` + BLS layout).
       '';
     };
 
@@ -435,12 +664,23 @@ in
         assertion = !config.boot.loader.grub.enable;
         message = "boot.sprout cannot be enabled together with boot.loader.grub.";
       }
-    ];
+    ]
+    ++ lib.mapAttrsToList (name: prof: {
+      assertion = prof.efiBinary != null || prof.kernel != null;
+      message = "boot.sprout.extraProfiles.${name} must specify either efiBinary or kernel.";
+    }) cfg.extraProfiles;
 
     # Sprout replaces systemd-boot and GRUB with signed UKIs and sprout.toml.
     boot.loader.systemd-boot.enable = lib.mkForce false;
     boot.loader.grub.enable = lib.mkDefault false;
     boot.loader.supportsInitrdSecrets = true;
+
+    # When boot counting is enabled, ensure systemd-bless-boot marks healthy boots as good.
+    systemd.services.systemd-bless-boot =
+      lib.mkIf (cfg.bootCounting.enable && cfg.bootCounting.enableBlessBootService)
+        {
+          wantedBy = [ "multi-user.target" ];
+        };
 
     environment.systemPackages = [
       pkgs.sbctl

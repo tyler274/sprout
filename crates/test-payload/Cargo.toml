@@ -19,3 +19,13 @@ uefi-raw.workspace = true
 name = "sprout-test-payload"
 path = "src/main.rs"
 test = false
+
+[[bin]]
+name = "sprout-test-driver"
+path = "src/driver.rs"
+test = false
+
+[[bin]]
+name = "sprout-test-fail-uki"
+path = "src/fail_uki.rs"
+test = false

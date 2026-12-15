@@ -83,6 +83,8 @@
           pkgs = nixpkgs.legacyPackages.${system};
           dummySproutEfi = pkgs.writeText "dummy-sprout.efi" "placeholder";
           dummyMossEfi = pkgs.writeText "dummy-moss.efi" "placeholder";
+          dummyLinuxKernel = pkgs.writeText "dummy-bzImage" "placeholder";
+          dummyDriverEfi = pkgs.writeText "dummy-driver.efi" "placeholder";
 
           evaledSystem = nixpkgs.lib.nixosSystem {
             inherit system;
@@ -106,11 +108,30 @@
                     pkiBundle = "/var/lib/sbctl";
                     configurationLimit = 20;
                     menuStyle = "graphical";
-                    extraProfiles.moss = {
-                      title = "Moss Kernel (x86_64)";
-                      efiBinary = dummyMossEfi;
-                      sortKey = "moss";
-                      options = [ "console=ttyS0" ];
+                    bootCounting = {
+                      enable = true;
+                      tries = 3;
+                    };
+                    tpm2.stablePcr5 = true;
+                    rescueProfile.enable = true;
+                    drivers.ext4 = {
+                      path = dummyDriverEfi;
+                      provides = "filesystems";
+                    };
+                    extraProfiles = {
+                      moss = {
+                        kind = "moss";
+                        title = "Moss Kernel (x86_64)";
+                        efiBinary = dummyMossEfi;
+                        sortKey = "moss";
+                        options = [ "console=ttyS0" ];
+                      };
+                      linux-alt = {
+                        kind = "linux-uki";
+                        title = "Linux Alternate UKI";
+                        kernel = dummyLinuxKernel;
+                        cmdline = "console=ttyS0";
+                      };
                     };
                   };
 
@@ -127,6 +148,12 @@
             assert evaledSystem.config.boot.zfs.requestEncryptionCredentials == [ "rpool" ];
             assert evaledSystem.config.boot.sprout.pkiBundle == "/var/lib/sbctl";
             assert evaledSystem.config.boot.sprout.configurationLimit == 20;
+            assert evaledSystem.config.boot.sprout.bootCounting.enable == true;
+            assert evaledSystem.config.boot.sprout.bootCounting.tries == 3;
+            assert evaledSystem.config.boot.sprout.tpm2.stablePcr5 == true;
+            assert evaledSystem.config.boot.sprout.rescueProfile.enable == true;
+            assert evaledSystem.config.boot.sprout.extraProfiles.moss.kind == "moss";
+            assert evaledSystem.config.boot.sprout.extraProfiles.linux-alt.kind == "linux-uki";
             pkgs.runCommand "sprout-nixos-module-eval-check" { } ''
               test -x "${evaledSystem.config.system.build.installBootLoader}"
               touch "$out"

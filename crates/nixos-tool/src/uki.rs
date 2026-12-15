@@ -1,6 +1,6 @@
 //! Unified Kernel Image (UKI) assembly with microcode and NixOS `append-initrd-secrets` support.
 
-use crate::manifest::GenerationSpec;
+use crate::manifest::{ExtraProfileSpec, GenerationSpec};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,19 @@ pub fn append_cpio_aligned(combined: &mut Vec<u8>, archive: &[u8]) {
     combined.extend_from_slice(archive);
 }
 
-/// Prepares an unsigned UKI file ready for Authenticode signing.
+struct UkiAssemblyInput<'a> {
+    tag: &'a str,
+    stub_path: &'a Path,
+    kernel_path: &'a Path,
+    initrd_path: Option<&'a Path>,
+    initrd_secrets_script: Option<&'a Path>,
+    microcode: &'a [PathBuf],
+    os_release: &'a str,
+    cmdline: &'a str,
+    uname: Option<&'a str>,
+}
+
+/// Prepares an unsigned UKI file for a NixOS generation ready for Authenticode signing.
 ///
 /// - When `gen_spec.uki_stub` is `None`, `gen_spec.kernel` is treated as an already-assembled
 ///   PE/UKI binary and returned directly (no temporary copy needed).
@@ -34,41 +46,125 @@ pub fn prepare_unsigned_uki(gen_spec: &GenerationSpec, work_dir: &Path) -> Resul
         return Ok(gen_spec.kernel.clone());
     };
 
-    if !stub_path.is_file() {
-        bail!("UKI stub does not exist: {}", stub_path.display());
+    let os_release = if gen_spec.os_release.is_empty() {
+        format!(
+            "ID={}\nPRETTY_NAME=\"{} {}\"\nVERSION_ID={}\n",
+            gen_spec.sort_key, gen_spec.title, gen_spec.version, gen_spec.id
+        )
+    } else {
+        gen_spec.os_release.clone()
+    };
+
+    let tag = gen_spec.uki_filename();
+    assemble_uki(
+        &UkiAssemblyInput {
+            tag: &tag,
+            stub_path,
+            kernel_path: &gen_spec.kernel,
+            initrd_path: gen_spec.initrd.as_deref(),
+            initrd_secrets_script: gen_spec.initrd_secrets_script.as_deref(),
+            microcode: &gen_spec.microcode,
+            os_release: &os_release,
+            cmdline: &gen_spec.cmdline,
+            uname: gen_spec.uname.as_deref(),
+        },
+        work_dir,
+    )
+}
+
+/// Prepares an unsigned PE/UKI binary for an extra boot profile (e.g. Moss, Linux UKI, or rescue).
+pub fn prepare_unsigned_profile(profile: &ExtraProfileSpec, work_dir: &Path) -> Result<PathBuf> {
+    if let Some(efi_binary) = &profile.efi_binary {
+        if !efi_binary.is_file() {
+            bail!(
+                "extra profile '{}' EFI binary does not exist: {}",
+                profile.id,
+                efi_binary.display()
+            );
+        }
+        return Ok(efi_binary.clone());
     }
-    if !gen_spec.kernel.is_file() {
-        bail!("kernel image does not exist: {}", gen_spec.kernel.display());
+
+    let Some(kernel_path) = &profile.kernel else {
+        bail!(
+            "extra profile '{}' must specify either efi_binary or kernel",
+            profile.id
+        );
+    };
+
+    let Some(stub_path) = &profile.uki_stub else {
+        if !kernel_path.is_file() {
+            bail!(
+                "extra profile '{}' kernel binary does not exist: {}",
+                profile.id,
+                kernel_path.display()
+            );
+        }
+        return Ok(kernel_path.clone());
+    };
+
+    let os_release = if profile.os_release.is_empty() {
+        let sort_id = profile.sort_key.as_deref().unwrap_or(&profile.id);
+        format!("ID={}\nPRETTY_NAME=\"{}\"\n", sort_id, profile.title)
+    } else {
+        profile.os_release.clone()
+    };
+
+    let tag = profile.esp_efi_filename();
+    assemble_uki(
+        &UkiAssemblyInput {
+            tag: &tag,
+            stub_path,
+            kernel_path,
+            initrd_path: profile.initrd.as_deref(),
+            initrd_secrets_script: profile.initrd_secrets_script.as_deref(),
+            microcode: &profile.microcode,
+            os_release: &os_release,
+            cmdline: &profile.cmdline,
+            uname: profile.uname.as_deref(),
+        },
+        work_dir,
+    )
+}
+
+fn assemble_uki(input: &UkiAssemblyInput<'_>, work_dir: &Path) -> Result<PathBuf> {
+    if !input.stub_path.is_file() {
+        bail!("UKI stub does not exist: {}", input.stub_path.display());
+    }
+    if !input.kernel_path.is_file() {
+        bail!(
+            "kernel image does not exist: {}",
+            input.kernel_path.display()
+        );
     }
 
     fs::create_dir_all(work_dir)
         .with_context(|| format!("unable to create UKI work dir {}", work_dir.display()))?;
 
-    let gen_tag = gen_spec.uki_filename();
-    let out_uki = work_dir.join(format!("unsigned-{}", gen_tag));
+    let out_uki = work_dir.join(format!("unsigned-{}", input.tag));
 
     // Assemble combined initrd (microcode cpios + primary initrd + optional NixOS initrd secrets).
-    let combined_initrd_path = if !gen_spec.microcode.is_empty()
-        || gen_spec.initrd.is_some()
-        || gen_spec.initrd_secrets_script.is_some()
+    let combined_initrd_path = if !input.microcode.is_empty()
+        || input.initrd_path.is_some()
+        || input.initrd_secrets_script.is_some()
     {
         let mut combined = Vec::new();
-        for ucode in &gen_spec.microcode {
+        for ucode in input.microcode {
             let bytes = fs::read(ucode)
                 .with_context(|| format!("unable to read microcode {}", ucode.display()))?;
             append_cpio_aligned(&mut combined, &bytes);
         }
-        if let Some(initrd) = &gen_spec.initrd {
+        if let Some(initrd) = input.initrd_path {
             let bytes = fs::read(initrd)
                 .with_context(|| format!("unable to read initrd {}", initrd.display()))?;
             append_cpio_aligned(&mut combined, &bytes);
         }
 
-        let initrd_tmp = work_dir.join(format!("initrd-{}", gen_tag));
+        let initrd_tmp = work_dir.join(format!("initrd-{}", input.tag));
         fs::write(&initrd_tmp, &combined)
             .with_context(|| format!("unable to write combined initrd {}", initrd_tmp.display()))?;
 
-        if let Some(secrets_script) = &gen_spec.initrd_secrets_script {
+        if let Some(secrets_script) = input.initrd_secrets_script {
             let status = Command::new(secrets_script)
                 .arg(&initrd_tmp)
                 .status()
@@ -91,24 +187,16 @@ pub fn prepare_unsigned_uki(gen_spec: &GenerationSpec, work_dir: &Path) -> Resul
         None
     };
 
-    let osrel_tmp = work_dir.join(format!("osrel-{}", gen_tag));
-    let os_release = if gen_spec.os_release.is_empty() {
-        format!(
-            "ID={}\nPRETTY_NAME=\"{} {}\"\nVERSION_ID={}\n",
-            gen_spec.sort_key, gen_spec.title, gen_spec.version, gen_spec.id
-        )
-    } else {
-        gen_spec.os_release.clone()
-    };
-    fs::write(&osrel_tmp, os_release.as_bytes())
+    let osrel_tmp = work_dir.join(format!("osrel-{}", input.tag));
+    fs::write(&osrel_tmp, input.os_release.as_bytes())
         .with_context(|| format!("unable to write temp os-release {}", osrel_tmp.display()))?;
 
-    let cmdline_tmp = work_dir.join(format!("cmdline-{}", gen_tag));
-    fs::write(&cmdline_tmp, gen_spec.cmdline.as_bytes())
+    let cmdline_tmp = work_dir.join(format!("cmdline-{}", input.tag));
+    fs::write(&cmdline_tmp, input.cmdline.as_bytes())
         .with_context(|| format!("unable to write temp cmdline {}", cmdline_tmp.display()))?;
 
-    let uname_tmp = if let Some(uname) = &gen_spec.uname {
-        let p = work_dir.join(format!("uname-{}", gen_tag));
+    let uname_tmp = if let Some(uname) = input.uname {
+        let p = work_dir.join(format!("uname-{}", input.tag));
         fs::write(&p, uname.as_bytes())
             .with_context(|| format!("unable to write temp uname {}", p.display()))?;
         Some(p)
@@ -125,9 +213,9 @@ pub fn prepare_unsigned_uki(gen_spec: &GenerationSpec, work_dir: &Path) -> Resul
         let mut cmd = Command::new("ukify");
         cmd.arg("build")
             .arg("--stub")
-            .arg(stub_path)
+            .arg(input.stub_path)
             .arg("--linux")
-            .arg(&gen_spec.kernel)
+            .arg(input.kernel_path)
             .arg("--os-release")
             .arg(format!("@{}", osrel_tmp.display()))
             .arg("--cmdline")
@@ -137,7 +225,7 @@ pub fn prepare_unsigned_uki(gen_spec: &GenerationSpec, work_dir: &Path) -> Resul
         if let Some(initrd) = &combined_initrd_path {
             cmd.arg("--initrd").arg(initrd);
         }
-        if let Some(uname) = &gen_spec.uname {
+        if let Some(uname) = input.uname {
             cmd.arg("--uname").arg(uname);
         }
 
@@ -152,8 +240,8 @@ pub fn prepare_unsigned_uki(gen_spec: &GenerationSpec, work_dir: &Path) -> Resul
     }
 
     build_uki_with_objcopy(
-        stub_path,
-        &gen_spec.kernel,
+        input.stub_path,
+        input.kernel_path,
         combined_initrd_path.as_deref(),
         &osrel_tmp,
         &cmdline_tmp,
