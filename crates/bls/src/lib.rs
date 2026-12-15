@@ -335,11 +335,11 @@ impl BootCounter {
     }
 
     fn try_parse(stem: &str) -> Option<(&str, Self)> {
-        let (id, suffix) = stem.rsplit_once('+')?;
+        let (id, suffix) = rsplit_once_ascii(stem, b'+')?;
         if id.is_empty() {
             return None;
         }
-        let (left, done) = suffix.split_once('-').unwrap_or((suffix, "0"));
+        let (left, done) = split_once_ascii(suffix, b'-').unwrap_or((suffix, "0"));
         Some((id, Self::new(parse_digits(left)?, parse_digits(done)?)))
     }
 
@@ -446,12 +446,48 @@ pub fn boot_path(path: &str) -> String {
     result
 }
 
+/// Splits `s` at the first occurrence of ASCII byte `delim`.
+fn split_once_ascii(s: &str, delim: u8) -> Option<(&str, &str)> {
+    debug_assert!(delim.is_ascii());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == delim {
+            return Some((&s[..i], &s[i + 1..]));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Splits `s` at the last occurrence of ASCII byte `delim`.
+fn rsplit_once_ascii(s: &str, delim: u8) -> Option<(&str, &str)> {
+    debug_assert!(delim.is_ascii());
+    let bytes = s.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        if bytes[i] == delim {
+            return Some((&s[..i], &s[i + 1..]));
+        }
+    }
+    None
+}
+
 /// Parses `value` as a number made only of ASCII digits.
 fn parse_digits(value: &str) -> Option<u32> {
-    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() {
         return None;
     }
-    value.parse().ok()
+    let mut acc: u32 = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+    }
+    Some(acc)
 }
 
 /// Sorts two BLS entries according to the BLS sort system.

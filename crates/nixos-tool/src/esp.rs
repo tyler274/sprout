@@ -60,15 +60,50 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 /// Rejects empty paths, leading `/` or `\` (absolute paths), NUL bytes, drive-letter prefixes
 /// (`:`), and any `..` or `.` traversal path segment across both POSIX and UEFI separators.
 pub fn is_safe_esp_rel_path(rel: &str) -> bool {
-    if rel.is_empty()
-        || rel.starts_with('/')
-        || rel.starts_with('\\')
-        || rel.bytes().any(|b| b == 0 || b == b':')
-    {
+    let bytes = rel.as_bytes();
+    if bytes.is_empty() || bytes[0] == b'/' || bytes[0] == b'\\' {
         return false;
     }
-    !rel.split(['/', '\\'])
-        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    let mut seg_start = 0;
+    let mut i = 0;
+    while i <= bytes.len() {
+        let is_sep = i == bytes.len() || bytes[i] == b'/' || bytes[i] == b'\\';
+        if is_sep {
+            let seg = &bytes[seg_start..i];
+            if seg.is_empty() || seg == b"." || seg == b".." {
+                return false;
+            }
+            seg_start = i + 1;
+        } else if bytes[i] == 0 || bytes[i] == b':' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn split_once_ascii(s: &str, delim: u8) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == delim {
+            return Some((&s[..i], &s[i + 1..]));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn rsplit_once_ascii(s: &str, delim: u8) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        if bytes[i] == delim {
+            return Some((&s[..i], &s[i + 1..]));
+        }
+    }
+    None
 }
 
 /// Parses a BLS Type #2 UKI filename (`<stem>.efi`, `<stem>+<tries>.efi`, or
@@ -82,7 +117,7 @@ pub fn parse_boot_counter_stem(file_name: &str) -> Option<&str> {
         return None;
     }
     let without_ext = &file_name[..split];
-    if let Some((stem, counter)) = without_ext.rsplit_once('+')
+    if let Some((stem, counter)) = rsplit_once_ascii(without_ext, b'+')
         && !stem.is_empty()
         && is_valid_boot_counter(counter)
     {
@@ -92,7 +127,7 @@ pub fn parse_boot_counter_stem(file_name: &str) -> Option<&str> {
 }
 
 fn is_valid_boot_counter(counter: &str) -> bool {
-    if let Some((left, done)) = counter.split_once('-') {
+    if let Some((left, done)) = split_once_ascii(counter, b'-') {
         !left.is_empty()
             && !done.is_empty()
             && left.bytes().all(|b| b.is_ascii_digit())
@@ -105,7 +140,7 @@ fn is_valid_boot_counter(counter: &str) -> bool {
 /// Splits a relative ESP path (`EFI/Linux/foo+3.efi`) into `(parent_dir, stem)` when it refers to
 /// an `.efi` file.
 pub fn split_efi_parent_and_stem(rel: &str) -> Option<(&str, &str)> {
-    let (parent, file_name) = match rel.rsplit_once('/') {
+    let (parent, file_name) = match rsplit_once_ascii(rel, b'/') {
         Some((p, f)) => (p, f),
         None => ("", rel),
     };
@@ -391,15 +426,22 @@ mod verify_helpers {
 
     pub fn check_safe_path_invariants(path: &str) {
         if is_safe_esp_rel_path(path) {
-            assert!(!path.is_empty());
-            assert!(!path.starts_with('/'));
-            assert!(!path.starts_with('\\'));
-            assert!(!path.bytes().any(|b| b == 0 || b == b':'));
-            assert!(
-                !path
-                    .split(['/', '\\'])
-                    .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-            );
+            let bytes = path.as_bytes();
+            assert!(!bytes.is_empty());
+            assert!(bytes[0] != b'/' && bytes[0] != b'\\');
+            assert!(bytes[bytes.len() - 1] != b'/' && bytes[bytes.len() - 1] != b'\\');
+            let mut seg_start = 0;
+            let mut i = 0;
+            while i <= bytes.len() {
+                if i == bytes.len() || bytes[i] == b'/' || bytes[i] == b'\\' {
+                    let seg = &bytes[seg_start..i];
+                    assert!(!seg.is_empty() && seg != b"." && seg != b"..");
+                    seg_start = i + 1;
+                } else {
+                    assert!(bytes[i] != 0 && bytes[i] != b':');
+                }
+                i += 1;
+            }
         }
     }
 

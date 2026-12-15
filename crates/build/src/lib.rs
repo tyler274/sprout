@@ -24,6 +24,29 @@ fn block_pad(data: &mut Vec<u8>, block_size: usize) {
     }
 }
 
+/// Substitutes all occurrences of `"{version}"` in `template` with `version` using a simple
+/// byte scan (avoiding `TwoWaySearcher` symbolic-execution blowup under Kani).
+fn replace_version_placeholder(template: &str, version: &str) -> String {
+    const NEEDLE: &[u8] = b"{version}";
+    let bytes = template.as_bytes();
+    let mut out = String::with_capacity(template.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + NEEDLE.len() <= bytes.len() && &bytes[i..i + NEEDLE.len()] == NEEDLE {
+            out.push_str(version);
+            i += NEEDLE.len();
+        } else {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && !template.is_char_boundary(i) {
+                i += 1;
+            }
+            out.push_str(&template[start..i]);
+        }
+    }
+    out
+}
+
 /// Fallible SBAT CSV encoder parameterized by `block_size` (used by [`try_encode_sbat`] and
 /// bounded Kani proofs).
 ///
@@ -34,7 +57,7 @@ fn try_encode_sbat_with_block(
     version: &str,
     block_size: usize,
 ) -> Result<Vec<u8>, &'static str> {
-    let mut sbat = sbat_template.replace("{version}", version);
+    let mut sbat = replace_version_placeholder(sbat_template, version);
     if !sbat.starts_with("sbat,1,") {
         return Err("sbat.csv must start with the sbat,1 header record");
     }
