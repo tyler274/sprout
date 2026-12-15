@@ -86,6 +86,13 @@ tamper-rejection tests (unsigned `sprout.efi`, unsigned target binary, and mutat
 See [docs/security/secure-boot-tpm-audit.md](docs/security/secure-boot-tpm-audit.md) for the
 Secure Boot, SBAT, and TPM2 PCR measurement architecture and audit notes.
 
+### ./hack/dev/secureboot/test-nixos-tool.sh
+
+End-to-end headless OVMF (Secure Boot) + `swtpm` verification for the declarative NixOS installer
+(`crates/nixos-tool` / `sprout-nixos-tool`), testing atomic ESP installation, idempotent signing,
+safe `configurationLimit` garbage collection, dual-kernel extra profiles, and live Secure Boot +
+PCR 5 measurement of the generated `sprout.toml` and `loader.conf`.
+
 ## Releasing
 
 Maintainers cut releases as described in [RELEASING.md](RELEASING.md).

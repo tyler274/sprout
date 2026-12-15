@@ -1,4 +1,5 @@
 /target
+/crates/nixos-tool/target
 
 # Infrastructure
 .env

@@ -8,6 +8,7 @@ members = [
   "crates/parsing",
   "crates/test-payload",
 ]
+exclude = ["crates/nixos-tool"]
 resolver = "3"
 
 [workspace.package]

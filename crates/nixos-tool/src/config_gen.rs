@@ -1,0 +1,276 @@
+//! Deterministic `sprout.toml` and `\loader\loader.conf` configuration generation.
+
+use crate::manifest::{GenerationSpec, Manifest};
+use anyhow::{Context, Result};
+use toml::Value;
+use toml::map::Map;
+
+/// Recursively merges `overlay` into `base`, allowing user `boot.sprout.settings` overrides.
+fn merge_toml_tables(base: &mut Map<String, Value>, overlay: &Map<String, Value>) {
+    for (k, v) in overlay {
+        match (base.get_mut(k), v) {
+            (Some(Value::Table(base_tbl)), Value::Table(overlay_tbl)) => {
+                merge_toml_tables(base_tbl, overlay_tbl);
+            }
+            _ => {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
+/// Renders a deterministic `version = 1` `sprout.toml` from `manifest` and the active
+/// `kept_generations`.
+pub fn render_sprout_toml(
+    manifest: &Manifest,
+    kept_generations: &[&GenerationSpec],
+) -> Result<String> {
+    let mut root = Map::new();
+    root.insert("version".into(), Value::Integer(1));
+
+    // [options]
+    let mut options = Map::new();
+    if let Some(timeout) = manifest.timeout {
+        options.insert("menu-timeout".into(), Value::Integer(timeout as i64));
+    }
+    if let Some(style) = &manifest.menu_style {
+        options.insert("menu-style".into(), Value::String(style.clone()));
+    }
+    if manifest.bls_strict_mode {
+        options.insert("bls-strict-mode".into(), Value::Boolean(true));
+    }
+
+    // Default entry: explicit override, else the current NixOS UKI generation if present.
+    let default_entry = manifest.default_entry.clone().or_else(|| {
+        kept_generations
+            .iter()
+            .find(|g| g.is_current)
+            .map(|g| g.uki_filename())
+    });
+    if let Some(default_entry) = default_entry {
+        options.insert("default-entry".into(), Value::String(default_entry));
+    }
+    if !options.is_empty() {
+        root.insert("options".into(), Value::Table(options));
+    }
+
+    // [drivers.<name>]
+    if !manifest.drivers.is_empty() {
+        let mut drivers = Map::new();
+        for drv in &manifest.drivers {
+            let mut drv_tbl = Map::new();
+            drv_tbl.insert(
+                "path".into(),
+                Value::String(format!("\\EFI\\sprout\\drivers\\{}.efi", drv.name)),
+            );
+            if let Some(provides) = &drv.provides {
+                drv_tbl.insert("provides".into(), Value::String(provides.clone()));
+            }
+            drivers.insert(drv.name.clone(), Value::Table(drv_tbl));
+        }
+        root.insert("drivers".into(), Value::Table(drivers));
+    }
+
+    // [actions.*]
+    let mut actions = Map::new();
+    {
+        let mut chainload = Map::new();
+        chainload.insert("path".into(), Value::String("\\$chainload".into()));
+        chainload.insert(
+            "options".into(),
+            Value::Array(vec![Value::String("$options".into())]),
+        );
+        let mut action = Map::new();
+        action.insert("chainload".into(), Value::Table(chainload));
+        actions.insert("nixos-bls-chainload".into(), Value::Table(action));
+    }
+
+    // [generators.nixos-bls.bls] — discovers all signed NixOS Type #2 UKIs under \EFI\Linux\.
+    let mut generators = Map::new();
+    {
+        let mut entry = Map::new();
+        entry.insert("title".into(), Value::String("$title".into()));
+        entry.insert(
+            "actions".into(),
+            Value::Array(vec![Value::String("nixos-bls-chainload".into())]),
+        );
+
+        let mut bls = Map::new();
+        bls.insert("path".into(), Value::String("\\loader".into()));
+        bls.insert("pin-names".into(), Value::Boolean(true));
+        bls.insert("entry".into(), Value::Table(entry));
+
+        let mut gen_decl = Map::new();
+        gen_decl.insert("bls".into(), Value::Table(bls));
+        generators.insert("nixos-bls".into(), Value::Table(gen_decl));
+    }
+
+    // Extra profiles (dual-kernel Linux + Moss, custom UEFI payloads).
+    let mut entries = Map::new();
+    for profile in &manifest.extra_profiles {
+        let action_name = format!("profile-{}", profile.id);
+        let mut chainload = Map::new();
+        chainload.insert(
+            "path".into(),
+            Value::String(format!(
+                "\\EFI\\sprout\\profiles\\{}",
+                profile.esp_efi_filename()
+            )),
+        );
+        if !profile.options.is_empty() {
+            chainload.insert(
+                "options".into(),
+                Value::Array(profile.options.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        if profile.initrd.is_some() {
+            chainload.insert(
+                "linux-initrd".into(),
+                Value::String(format!(
+                    "\\EFI\\sprout\\profiles\\sprout-profile-{}.initrd",
+                    profile.id
+                )),
+            );
+        }
+        if profile.devicetree.is_some() {
+            chainload.insert(
+                "devicetree".into(),
+                Value::String(format!(
+                    "\\EFI\\sprout\\profiles\\sprout-profile-{}.dtb",
+                    profile.id
+                )),
+            );
+        }
+
+        let mut action_tbl = Map::new();
+        action_tbl.insert("chainload".into(), Value::Table(chainload));
+        actions.insert(action_name.clone(), Value::Table(action_tbl));
+
+        let mut entry_tbl = Map::new();
+        entry_tbl.insert("title".into(), Value::String(profile.title.clone()));
+        if let Some(sort_key) = &profile.sort_key {
+            entry_tbl.insert("sort-key".into(), Value::String(sort_key.clone()));
+        }
+        entry_tbl.insert(
+            "actions".into(),
+            Value::Array(vec![Value::String(action_name)]),
+        );
+        entries.insert(format!("profile-{}", profile.id), Value::Table(entry_tbl));
+    }
+
+    root.insert("actions".into(), Value::Table(actions));
+    root.insert("generators".into(), Value::Table(generators));
+    if !entries.is_empty() {
+        root.insert("entries".into(), Value::Table(entries));
+    }
+
+    // Merge arbitrary user settings overrides cleanly.
+    if !manifest.extra_sprout_settings.is_empty() {
+        let overlay: Map<String, Value> = manifest
+            .extra_sprout_settings
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        merge_toml_tables(&mut root, &overlay);
+    }
+
+    toml::to_string_pretty(&Value::Table(root)).context("unable to render sprout.toml")
+}
+
+/// Renders `\loader\loader.conf` matching the configured timeout and default entry.
+pub fn render_loader_conf(manifest: &Manifest, kept_generations: &[&GenerationSpec]) -> String {
+    let mut lines = Vec::new();
+    if let Some(timeout) = manifest.timeout {
+        lines.push(format!("timeout {}", timeout));
+    }
+    if let Some(default_entry) = manifest.default_entry.clone().or_else(|| {
+        kept_generations
+            .iter()
+            .find(|g| g.is_current)
+            .map(|g| g.uki_filename())
+    }) {
+        lines.push(format!("default {}", default_entry));
+    }
+    if lines.is_empty() {
+        lines.push("timeout 5".to_string());
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{Arch, DriverSpec, ExtraProfileSpec};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    #[test]
+    fn generates_valid_sprout_toml_with_bls_drivers_and_extra_profiles() {
+        let gen42 = GenerationSpec {
+            id: 42,
+            profile: None,
+            title: "NixOS".into(),
+            version: "Generation 42".into(),
+            sort_key: "nixos".into(),
+            kernel: PathBuf::from("/k"),
+            initrd: None,
+            initrd_secrets_script: None,
+            microcode: vec![],
+            cmdline: String::new(),
+            os_release: String::new(),
+            uname: None,
+            uki_stub: None,
+            is_current: true,
+        };
+        let manifest = Manifest {
+            arch: Arch::X86_64,
+            configuration_limit: Some(10),
+            auto_generate_keys: false,
+            auto_enroll_keys: false,
+            auto_enroll_reboot: false,
+            can_touch_efi_variables: true,
+            timeout: Some(3),
+            menu_style: Some("graphical".into()),
+            bls_strict_mode: false,
+            default_entry: None,
+            drivers: vec![DriverSpec {
+                name: "ext4".into(),
+                path: PathBuf::from("/drv/ext4.efi"),
+                provides: Some("filesystems".into()),
+            }],
+            generations: vec![gen42.clone()],
+            extra_profiles: vec![ExtraProfileSpec {
+                id: "moss".into(),
+                title: "Moss Kernel (x86_64)".into(),
+                sort_key: Some("moss".into()),
+                efi_binary: PathBuf::from("/moss/moss.efi"),
+                options: vec!["console=ttyS0".into()],
+                initrd: None,
+                devicetree: None,
+            }],
+            extra_sprout_settings: BTreeMap::new(),
+        };
+
+        let rendered = render_sprout_toml(&manifest, &[&gen42]).unwrap();
+        let parsed: Value = toml::from_str(&rendered).expect("rendered sprout.toml must parse");
+        assert_eq!(parsed["version"].as_integer(), Some(1));
+        assert_eq!(parsed["options"]["menu-timeout"].as_integer(), Some(3));
+        assert_eq!(
+            parsed["options"]["default-entry"].as_str(),
+            Some("nixos-generation-42.efi")
+        );
+        assert_eq!(
+            parsed["drivers"]["ext4"]["path"].as_str(),
+            Some("\\EFI\\sprout\\drivers\\ext4.efi")
+        );
+        assert_eq!(
+            parsed["actions"]["profile-moss"]["chainload"]["path"].as_str(),
+            Some("\\EFI\\sprout\\profiles\\sprout-profile-moss.efi")
+        );
+        assert_eq!(
+            parsed["entries"]["profile-moss"]["title"].as_str(),
+            Some("Moss Kernel (x86_64)")
+        );
+    }
+}

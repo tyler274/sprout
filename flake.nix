@@ -1,0 +1,137 @@
+{
+  description = "Sprout UEFI bootloader with declarative NixOS Secure Boot integration";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+    }:
+    let
+      supportedSystems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+      forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
+    in
+    {
+      packages = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          sprout-nixos-tool = pkgs.rustPlatform.buildRustPackage {
+            pname = "sprout-nixos-tool";
+            version = "0.0.31";
+            src = ./crates/nixos-tool;
+            cargoLock.lockFile = ./crates/nixos-tool/Cargo.lock;
+            meta = {
+              description = "Declarative NixOS installer, UKI builder, and Secure Boot signer for Sprout";
+              mainProgram = "sprout-nixos-tool";
+              license = pkgs.lib.licenses.asl20;
+            };
+          };
+          default = self.packages.${system}.sprout-nixos-tool;
+        }
+      );
+
+      nixosModules = {
+        sprout =
+          {
+            lib,
+            pkgs,
+            ...
+          }:
+          {
+            imports = [ ./nix/modules/sprout.nix ];
+            boot.sprout.nixosToolPackage =
+              lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.sprout-nixos-tool;
+          };
+        default = self.nixosModules.sprout;
+      };
+
+      devShells = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              dosfstools
+              mtools
+              openssl
+              parted
+              python3
+              python3Packages.virt-firmware
+              qemu_kvm
+              sbctl
+              sbsigntool
+              swtpm
+            ];
+          };
+        }
+      );
+
+      checks = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          dummySproutEfi = pkgs.writeText "dummy-sprout.efi" "placeholder";
+          dummyMossEfi = pkgs.writeText "dummy-moss.efi" "placeholder";
+
+          evaledSystem = nixpkgs.lib.nixosSystem {
+            inherit system;
+            modules = [
+              self.nixosModules.sprout
+              (
+                { lib, ... }:
+                {
+                  fileSystems."/" = {
+                    device = "rpool/root";
+                    fsType = "zfs";
+                  };
+                  networking.hostId = "69e5e3ea";
+                  boot.zfs.requestEncryptionCredentials = [ "rpool" ];
+                  boot.loader.efi.efiSysMountPoint = "/boot";
+                  boot.loader.systemd-boot.enable = lib.mkDefault true;
+
+                  boot.sprout = {
+                    enable = true;
+                    efiBinaryPath = dummySproutEfi;
+                    pkiBundle = "/var/lib/sbctl";
+                    configurationLimit = 20;
+                    menuStyle = "graphical";
+                    extraProfiles.moss = {
+                      title = "Moss Kernel (x86_64)";
+                      efiBinary = dummyMossEfi;
+                      sortKey = "moss";
+                      options = [ "console=ttyS0" ];
+                    };
+                  };
+
+                  system.stateVersion = "25.11";
+                }
+              )
+            ];
+          };
+        in
+        {
+          nixos-module-eval =
+            assert evaledSystem.config.boot.sprout.enable == true;
+            assert evaledSystem.config.boot.loader.systemd-boot.enable == false;
+            assert evaledSystem.config.boot.zfs.requestEncryptionCredentials == [ "rpool" ];
+            assert evaledSystem.config.boot.sprout.pkiBundle == "/var/lib/sbctl";
+            assert evaledSystem.config.boot.sprout.configurationLimit == 20;
+            pkgs.runCommand "sprout-nixos-module-eval-check" { } ''
+              test -x "${evaledSystem.config.system.build.installBootLoader}"
+              touch "$out"
+            '';
+        }
+      );
+    };
+}
