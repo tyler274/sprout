@@ -17,8 +17,9 @@
 #   OVMF_CODE_PATH      Explicit path to Secure Boot-capable OVMF_CODE*.fd
 #   OVMF_VARS_PATH      Explicit path to matching blank OVMF_VARS*.fd
 #   SB_KEY_BACKEND      auto (default: sbctl if installed, else openssl) | sbctl | openssl
+#   QEMU_ACCEL          tcg (default: deterministic across Intel/AMD/CI with SMM) | kvm
 #   SB_KEEP_WORKDIR     Set to 1 to preserve the temporary workspace on exit
-#   QEMU_TIMEOUT        Per-case timeout in seconds (default: 30 with KVM, 90 with TCG)
+#   QEMU_TIMEOUT        Per-case timeout in seconds (default: 90 with TCG, 30 with KVM)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${0}")/../../.." && pwd)"
@@ -114,14 +115,23 @@ detect_ovmf
 echo "[env] OVMF_CODE=${OVMF_CODE_PATH}"
 echo "[env] OVMF_VARS=${OVMF_VARS_PATH}"
 
-QEMU_ACCEL_ARGS=()
-DEFAULT_TIMEOUT=90
-if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-	QEMU_ACCEL_ARGS=(-accel kvm -cpu SandyBridge)
-	DEFAULT_TIMEOUT=30
-else
+# Default to TCG for deterministic OVMF + SMM + swtpm boots across AMD/Intel hosts and CI.
+# Callers may opt into KVM via QEMU_ACCEL=kvm (uses -cpu host, never a hardcoded CPU model).
+QEMU_ACCEL="${QEMU_ACCEL:-tcg}"
+case "${QEMU_ACCEL}" in
+tcg)
 	QEMU_ACCEL_ARGS=(-accel tcg -cpu max)
-fi
+	DEFAULT_TIMEOUT=90
+	;;
+kvm)
+	[ -r /dev/kvm ] && [ -w /dev/kvm ] || die "QEMU_ACCEL=kvm requested but /dev/kvm is not accessible"
+	QEMU_ACCEL_ARGS=(-accel kvm -cpu host)
+	DEFAULT_TIMEOUT=30
+	;;
+*)
+	die "unsupported QEMU_ACCEL: ${QEMU_ACCEL} (expected tcg or kvm)"
+	;;
+esac
 QEMU_TIMEOUT="${QEMU_TIMEOUT:-${DEFAULT_TIMEOUT}}"
 
 # Secure Boot pflash protection uses Q35 + SMM on both NixOS OVMFFull and Debian/Ubuntu secboot OVMF.
@@ -281,13 +291,14 @@ run_vm_case() {
 	SERIAL_LOG="${case_dir}/serial.log"
 	DEBUGCON_LOG="${case_dir}/debugcon.log"
 	QEMU_STDERR="${case_dir}/qemu.stderr.log"
+	SWTPM_LOG="${case_dir}/swtpm.log"
 	: >"${SERIAL_LOG}"
 
 	"${SWTPM_BIN}" socket \
 		--tpm2 \
 		--tpmstate "dir=${case_dir}/tpm" \
 		--ctrl "type=unixio,path=${tpm_sock}" \
-		--log "file=${case_dir}/swtpm.log,level=1" &
+		--log "file=${SWTPM_LOG},level=1" &
 	SWTPM_PID=$!
 
 	local wait_sock=0
@@ -343,14 +354,27 @@ run_vm_case() {
 	SWTPM_PID=""
 }
 
+dump_failure_logs() {
+	local file="${1}"
+	echo "--- serial.log ---" >&2
+	cat "${file}" >&2 || true
+	if [ -n "${QEMU_STDERR:-}" ] && [ -s "${QEMU_STDERR}" ]; then
+		echo "--- qemu.stderr.log ---" >&2
+		cat "${QEMU_STDERR}" >&2 || true
+	fi
+	if [ -n "${SWTPM_LOG:-}" ] && [ -s "${SWTPM_LOG}" ]; then
+		echo "--- swtpm.log ---" >&2
+		cat "${SWTPM_LOG}" >&2 || true
+	fi
+}
+
 assert_grep() {
 	local pattern="${1}"
 	local file="${2}"
 	local desc="${3}"
 	if ! grep -aEq -- "${pattern}" "${file}"; then
 		echo "FAIL: ${desc} (missing pattern: ${pattern})" >&2
-		echo "--- serial.log ---" >&2
-		cat "${file}" >&2
+		dump_failure_logs "${file}"
 		exit 1
 	fi
 }
@@ -361,8 +385,7 @@ assert_not_grep() {
 	local desc="${3}"
 	if grep -aEq -- "${pattern}" "${file}"; then
 		echo "FAIL: ${desc} (unexpected pattern matched: ${pattern})" >&2
-		echo "--- serial.log ---" >&2
-		cat "${file}" >&2
+		dump_failure_logs "${file}"
 		exit 1
 	fi
 }
