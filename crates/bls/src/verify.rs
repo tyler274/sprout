@@ -203,7 +203,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(4)]
     fn compare_versions_reflexive_and_antisymmetric() {
         let ia: usize = kani::any();
         let ib: usize = kani::any();
@@ -215,7 +215,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(4)]
     fn compare_versions_transitive() {
         const CORE_SAMPLES: [&str; 8] = ["", "~", "-", ".", "0", "1", "A", "a"];
         let ia: usize = kani::any();

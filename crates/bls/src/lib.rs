@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use anyhow::{Error, Result};
-use core::{cmp::Ordering, iter::Peekable, str::FromStr};
+use core::{cmp::Ordering, str::FromStr};
 
 mod loader_conf;
 mod pe;
@@ -482,15 +482,15 @@ pub fn sort_bls(a_bls: &BlsEntry, a_name: &str, b_bls: &BlsEntry, b_name: &str) 
         })
 }
 
-/// Handles single character advancement and comparison.
-macro_rules! handle_single_char {
-    ($ca: expr, $cb:expr, $a_chars:expr, $b_chars:expr, $c:expr) => {
-        match ($ca == $c, $cb == $c) {
+/// Handles single-byte separator advancement and comparison.
+macro_rules! handle_single_byte {
+    ($ca:expr, $cb:expr, $ia:expr, $ib:expr, $sep:expr) => {
+        match ($ca == $sep, $cb == $sep) {
             (true, false) => return Ordering::Less,
             (false, true) => return Ordering::Greater,
             (true, true) => {
-                $a_chars.next();
-                $b_chars.next();
+                $ia += 1;
+                $ib += 1;
                 continue;
             }
             _ => {}
@@ -516,52 +516,57 @@ pub fn compare_versions_optional(a: Option<&str>, b: Option<&str>) -> Ordering {
 
 /// Compares two strings using the BLS version comparison specification.
 /// See: <https://uapi-group.org/specifications/specs/version_format_specification/>
+///
+/// Operates directly on UTF-8 bytes in O(1) stack space without heap allocation: every valid
+/// version character is single-byte ASCII (`< 0x80`), and every multi-byte UTF-8 sequence consists
+/// exclusively of bytes `>= 0x80`, which are skipped identically to non-ASCII characters.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+
     // An empty string is older than any other string.
     if a.is_empty() || b.is_empty() {
         return a.len().cmp(&b.len());
     }
 
-    // Acquire a peekable iterator for each string.
-    let mut a_chars = a.chars().peekable();
-    let mut b_chars = b.chars().peekable();
+    let mut ia = 0usize;
+    let mut ib = 0usize;
 
     // Loop until we have reached the end of one of the strings.
     loop {
-        // Skip invalid characters in both strings.
-        skip_invalid(&mut a_chars);
-        skip_invalid(&mut b_chars);
+        // Skip invalid bytes in both strings.
+        while ia < a.len() && !is_valid_byte(a[ia]) {
+            ia += 1;
+        }
+        while ib < b.len() && !is_valid_byte(b[ib]) {
+            ib += 1;
+        }
 
         // Handle the ~ character. This must happen before the end of string check,
         // as a string with ~ is older than a string that has ended (1~rc1 < 1).
-        match (a_chars.peek() == Some(&'~'), b_chars.peek() == Some(&'~')) {
+        match (ia < a.len() && a[ia] == b'~', ib < b.len() && b[ib] == b'~') {
             (true, false) => return Ordering::Less,
             (false, true) => return Ordering::Greater,
             (true, true) => {
-                a_chars.next();
-                b_chars.next();
+                ia += 1;
+                ib += 1;
                 continue;
             }
             (false, false) => {}
         }
 
         // Check if either string has ended.
-        match (a_chars.peek(), b_chars.peek()) {
+        match (a.get(ia).copied(), b.get(ib).copied()) {
             // No more characters in either string.
             (None, None) => return Ordering::Equal,
             // One string has ended, the other hasn't.
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             // Both strings have characters left.
-            (Some(&ca), Some(&cb)) => {
-                // Handle '-' character.
-                handle_single_char!(ca, cb, a_chars, b_chars, '-');
-
-                // Handle the '^' character.
-                handle_single_char!(ca, cb, a_chars, b_chars, '^');
-
-                // Handle the '.' character.
-                handle_single_char!(ca, cb, a_chars, b_chars, '.');
+            (Some(ca), Some(cb)) => {
+                handle_single_byte!(ca, cb, ia, ib, b'-');
+                handle_single_byte!(ca, cb, ia, ib, b'^');
+                handle_single_byte!(ca, cb, ia, ib, b'.');
 
                 // Handle digits with numerical comparison.
                 // If only one string has digits at this position, that string is newer.
@@ -572,7 +577,7 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
                     if !cb.is_ascii_digit() {
                         return Ordering::Greater;
                     }
-                    let result = compare_numeric(&mut a_chars, &mut b_chars);
+                    let result = compare_numeric_bytes(a, &mut ia, b, &mut ib);
                     if result != Ordering::Equal {
                         return result;
                     }
@@ -580,10 +585,8 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
                 }
 
                 // Handle letters with alphabetical comparison.
-                // We key off of the A character being alphabetical intentionally as we presume
-                // this indicates it will be the same at this position.
                 if ca.is_ascii_alphabetic() || cb.is_ascii_alphabetic() {
-                    let result = compare_alphabetic(&mut a_chars, &mut b_chars);
+                    let result = compare_alphabetic_bytes(a, &mut ia, b, &mut ib);
                     if result != Ordering::Equal {
                         return result;
                     }
@@ -594,99 +597,63 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Skips characters that are not in the valid character set.
-fn skip_invalid<I: Iterator<Item = char>>(iter: &mut Peekable<I>) {
-    while let Some(&c) = iter.peek() {
-        if is_valid_char(c) {
-            break;
-        }
-        iter.next();
+/// Checks if a byte is in the valid ASCII character set for comparison.
+fn is_valid_byte(b: u8) -> bool {
+    matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'~' | b'^')
+}
+
+/// Compares numerical prefixes in O(1) stack space without allocating.
+/// Skips leading zeros, then compares significant digit count first and digits lexicographically.
+fn compare_numeric_bytes(a: &[u8], ia: &mut usize, b: &[u8], ib: &mut usize) -> Ordering {
+    while *ia < a.len() && a[*ia] == b'0' {
+        *ia += 1;
     }
-}
-
-/// Checks if a character is in the valid character set for comparison.
-fn is_valid_char(c: char) -> bool {
-    matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '.' | '~' | '^')
-}
-
-/// Compares numerical prefixes by extracting numbers.
-/// Numbers are compared by their digit count first and then digit by digit,
-/// which supports numbers of any length.
-fn compare_numeric<I: Iterator<Item = char>>(
-    iter_a: &mut Peekable<I>,
-    iter_b: &mut Peekable<I>,
-) -> Ordering {
-    let num_a = extract_number(iter_a);
-    let num_b = extract_number(iter_b);
-
-    num_a
-        .len()
-        .cmp(&num_b.len())
-        .then_with(|| num_a.cmp(&num_b))
-}
-
-/// Extracts the digits of a number from the iterator, skipping leading zeros.
-fn extract_number<I: Iterator<Item = char>>(iter: &mut Peekable<I>) -> String {
-    // Skip leading zeros
-    while let Some(&'0') = iter.peek() {
-        iter.next();
+    while *ib < b.len() && b[*ib] == b'0' {
+        *ib += 1;
     }
 
-    let mut num = String::new();
-    while let Some(&c) = iter.peek() {
-        if c.is_ascii_digit() {
-            iter.next();
-            num.push(c);
-        } else {
-            break;
+    let mut first_diff = Ordering::Equal;
+    loop {
+        let da = a.get(*ia).copied().filter(u8::is_ascii_digit);
+        let db = b.get(*ib).copied().filter(u8::is_ascii_digit);
+        match (da, db) {
+            (Some(da), Some(db)) => {
+                if first_diff == Ordering::Equal && da != db {
+                    first_diff = da.cmp(&db);
+                }
+                *ia += 1;
+                *ib += 1;
+            }
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return first_diff,
         }
     }
-
-    num
 }
 
 /// Compares alphabetical prefixes.
 /// Capital letters compare lower than lowercase letters (B < a).
-fn compare_alphabetic<I: Iterator<Item = char>>(
-    iter_a: &mut Peekable<I>,
-    iter_b: &mut Peekable<I>,
-) -> Ordering {
+fn compare_alphabetic_bytes(a: &[u8], ia: &mut usize, b: &[u8], ib: &mut usize) -> Ordering {
     loop {
-        return match (iter_a.peek(), iter_b.peek()) {
-            (Some(&ca), Some(&cb)) if ca.is_ascii_alphabetic() && cb.is_ascii_alphabetic() => {
+        let la = a.get(*ia).copied().filter(u8::is_ascii_alphabetic);
+        let lb = b.get(*ib).copied().filter(u8::is_ascii_alphabetic);
+        match (la, lb) {
+            (Some(ca), Some(cb)) => {
                 if ca == cb {
-                    // Same character, we should continue.
-                    iter_a.next();
-                    iter_b.next();
+                    *ia += 1;
+                    *ib += 1;
                     continue;
                 }
-
-                // Different characters found.
-                // All capital letters compare lower than lowercase letters.
-                match (ca.is_ascii_uppercase(), cb.is_ascii_uppercase()) {
-                    (true, false) => Ordering::Less,    // uppercase < lowercase
-                    (false, true) => Ordering::Greater, // lowercase > uppercase
-                    (true, true) => ca.cmp(&cb),        // both are uppercase
-                    (false, false) => ca.cmp(&cb),      // both are lowercase
-                }
+                return match (ca.is_ascii_uppercase(), cb.is_ascii_uppercase()) {
+                    (true, false) => Ordering::Less,
+                    (false, true) => Ordering::Greater,
+                    _ => ca.cmp(&cb),
+                };
             }
-
-            (Some(&ca), Some(_)) if ca.is_ascii_alphabetic() => {
-                // a has letters, b doesn't
-                Ordering::Greater
-            }
-
-            (Some(_), Some(&cb)) if cb.is_ascii_alphabetic() => {
-                // b has letters, a doesn't
-                Ordering::Less
-            }
-
-            (Some(&ca), None) if ca.is_ascii_alphabetic() => Ordering::Greater,
-
-            (None, Some(&cb)) if cb.is_ascii_alphabetic() => Ordering::Less,
-
-            _ => Ordering::Equal,
-        };
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return Ordering::Equal,
+        }
     }
 }
 
