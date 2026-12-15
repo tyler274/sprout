@@ -465,8 +465,9 @@ mod kani_proofs {
         let mut buf = [0u8; 5];
         let mut i = 0;
         while i < len {
-            let idx: usize = kani::any();
-            buf[i] = ALPHABET[idx % ALPHABET.len()];
+            let k: u8 = kani::any();
+            kani::assume((k as usize) < ALPHABET.len());
+            buf[i] = ALPHABET[k as usize];
             i += 1;
         }
         let s = std::str::from_utf8(&buf[..len]).unwrap();
@@ -482,8 +483,9 @@ mod kani_proofs {
         let mut buf = [0u8; 6];
         let mut i = 0;
         while i < len {
-            let idx: usize = kani::any();
-            buf[i] = ALPHABET[idx % ALPHABET.len()];
+            let k: u8 = kani::any();
+            kani::assume((k as usize) < ALPHABET.len());
+            buf[i] = ALPHABET[k as usize];
             i += 1;
         }
         let name = std::str::from_utf8(&buf[..len]).unwrap();

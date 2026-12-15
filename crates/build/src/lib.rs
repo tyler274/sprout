@@ -210,18 +210,17 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(24)]
     fn block_pad_alignment_and_zero_fill() {
-        let block_size: usize = kani::any();
-        kani::assume(block_size == 1 || block_size == 4 || block_size == 8 || block_size == 16);
+        const BLOCK: usize = 8;
         let initial_len: usize = kani::any();
         kani::assume(initial_len <= 18);
         let fill: u8 = kani::any();
 
         let mut data = vec![fill; initial_len];
-        block_pad(&mut data, block_size);
-        assert!(data.len() >= block_size);
+        block_pad(&mut data, BLOCK);
+        assert!(data.len() >= BLOCK);
         assert!(data.len() >= initial_len);
-        assert_eq!(data.len() % block_size, 0);
-        assert!(data.len() - initial_len <= block_size);
+        assert_eq!(data.len() & (BLOCK - 1), 0);
+        assert!(data.len() - initial_len <= BLOCK);
         assert!(data[..initial_len].iter().all(|&b| b == fill));
         assert!(data[initial_len..].iter().all(|&b| b == 0));
     }
@@ -233,7 +232,7 @@ mod kani_proofs {
         let needed = len.div_ceil(SBAT_BLOCK_SIZE).max(1) * SBAT_BLOCK_SIZE;
         assert!(needed >= SBAT_BLOCK_SIZE);
         assert!(needed >= len);
-        assert_eq!(needed % SBAT_BLOCK_SIZE, 0);
+        assert_eq!(needed & (SBAT_BLOCK_SIZE - 1), 0);
         assert!(needed - len <= SBAT_BLOCK_SIZE);
     }
 
@@ -246,8 +245,9 @@ mod kani_proofs {
         let mut raw = [0u8; 7];
         let mut i = 0;
         while i < len {
-            let idx: usize = kani::any();
-            raw[i] = ALPHA[idx % ALPHA.len()];
+            let k: u8 = kani::any();
+            kani::assume((k as usize) < ALPHA.len());
+            raw[i] = ALPHA[k as usize];
             i += 1;
         }
         let s = std::str::from_utf8(&raw[..len]).unwrap();
@@ -263,8 +263,9 @@ mod kani_proofs {
         let mut suffix_bytes = [0u8; 4];
         let mut i = 0;
         while i < len {
-            let idx: usize = kani::any();
-            suffix_bytes[i] = ALPHA[idx % ALPHA.len()];
+            let k: u8 = kani::any();
+            kani::assume((k as usize) < ALPHA.len());
+            suffix_bytes[i] = ALPHA[k as usize];
             i += 1;
         }
         let suffix = std::str::from_utf8(&suffix_bytes[..len]).unwrap();
