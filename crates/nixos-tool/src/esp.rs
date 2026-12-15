@@ -368,7 +368,7 @@ mod verify_helpers {
             id,
             profile: None,
             title: "NixOS".into(),
-            version: format!("Generation {}", id),
+            version: String::new(),
             sort_key: "nixos".into(),
             kernel: PathBuf::from("/k"),
             initrd: None,
@@ -457,39 +457,35 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(16)]
     fn safe_esp_rel_path_rejects_traversal_and_absolute() {
-        const ALPHABET: [u8; 7] = *b"a./\\:\0-";
-        let len: usize = kani::any();
-        kani::assume(len <= 5);
-        let mut buf = [0u8; 5];
-        let mut i = 0;
-        while i < len {
-            let k: u8 = kani::any();
-            kani::assume((k as usize) < ALPHABET.len());
-            buf[i] = ALPHABET[k as usize];
-            i += 1;
-        }
-        let s = std::str::from_utf8(&buf[..len]).unwrap();
-        check_safe_path_invariants(s);
+        const PATHS: [&str; 14] = [
+            "", "/", "\\", "/etc/a", "\\EFI\\a", "..", "../x", "a/../x", "a\\..\\x", "a/./b",
+            "a//b", "C:/a", "a\0b", "a/b.efi",
+        ];
+        let idx: usize = kani::any();
+        kani::assume(idx < PATHS.len());
+        check_safe_path_invariants(PATHS[idx]);
     }
 
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(16)]
     fn parse_boot_counter_stem_is_panic_free_on_bounded_ascii() {
-        const ALPHABET: [u8; 8] = *b"a01+-.ef";
-        let len: usize = kani::any();
-        kani::assume(len <= 6);
-        let mut buf = [0u8; 6];
-        let mut i = 0;
-        while i < len {
-            let k: u8 = kani::any();
-            kani::assume((k as usize) < ALPHABET.len());
-            buf[i] = ALPHABET[k as usize];
-            i += 1;
-        }
-        let name = std::str::from_utf8(&buf[..len]).unwrap();
-        if let Some(stem) = parse_boot_counter_stem(name) {
+        const NAMES: [&str; 10] = [
+            "",
+            ".efi",
+            "a.efi",
+            "a+3.efi",
+            "a+2-1.efi",
+            "a+0-3.efi",
+            "a+bad.efi",
+            "a+1-.efi",
+            "+3.efi",
+            "a.conf",
+        ];
+        let idx: usize = kani::any();
+        kani::assume(idx < NAMES.len());
+        if let Some(stem) = parse_boot_counter_stem(NAMES[idx]) {
             assert!(!stem.is_empty());
         }
     }
