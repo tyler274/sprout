@@ -159,13 +159,14 @@ mod kani_proofs {
         ["", "~", "-", ".", "^", "!", "0", "00", "1", "10", "A", "a"];
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(8)]
     fn boot_counter_parse_render_roundtrip() {
-        const VALS: [u32; 4] = [0, 1, 3, 12];
-        let il: usize = kani::any();
-        let id: usize = kani::any();
-        kani::assume(il < VALS.len() && id < VALS.len());
-        check_boot_counter_roundtrip("g", VALS[il], VALS[id]);
+        let tries_left: u32 = kani::any();
+        let tries_done: u32 = kani::any();
+        kani::assume(tries_left <= 9 && tries_done <= 9);
+        check_boot_counter_roundtrip("g", tries_left, tries_done);
+        // Also verify a concrete multi-digit counter round-trips cleanly.
+        check_boot_counter_roundtrip("g", 12, 34);
     }
 
     #[kani::proof]

@@ -374,6 +374,10 @@ impl BootCounter {
 
 /// Appends the plain ASCII decimal representation of `value` to `out` without `core::fmt`.
 fn push_u32_decimal(out: &mut String, mut value: u32) {
+    if value < 10 {
+        out.push((b'0' + value as u8) as char);
+        return;
+    }
     let mut buf = [0u8; 10];
     let mut pos = buf.len();
     loop {
