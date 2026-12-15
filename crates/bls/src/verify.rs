@@ -6,7 +6,6 @@
 //! - `compare_versions` panic-freedom, reflexivity, antisymmetry, and transitivity.
 
 use crate::{BootCounter, RebootOnError, compare_versions, resolve_default_flags};
-use alloc::string::String;
 use core::cmp::Ordering;
 
 /// Representative alphabet covering every character class in `compare_versions`:
@@ -142,7 +141,7 @@ mod kani_proofs {
     /// non-zero digit, tilde, separator).
     const TRANSITIVITY_ALPHABET: [u8; 6] = *b"aA01~.";
 
-    fn decode_2(len: usize, idx: [usize; 2], alpha: &[u8], buf: &mut [u8; 2]) -> &str {
+    fn decode_2<'a>(len: usize, idx: [usize; 2], alpha: &[u8], buf: &'a mut [u8; 2]) -> &'a str {
         let mut i = 0;
         while i < len {
             buf[i] = alpha[idx[i] % alpha.len()];
@@ -273,6 +272,7 @@ mod kani_proofs {
 #[cfg(test)]
 mod host_twins {
     use super::*;
+    use alloc::string::String;
     use alloc::vec::Vec;
 
     #[test]
