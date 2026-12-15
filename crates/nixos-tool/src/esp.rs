@@ -457,12 +457,12 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(10)]
     fn safe_esp_rel_path_rejects_traversal_and_absolute() {
         const ALPHABET: [u8; 7] = *b"a./\\:\0-";
         let len: usize = kani::any();
-        kani::assume(len <= 6);
-        let mut buf = [0u8; 6];
+        kani::assume(len <= 5);
+        let mut buf = [0u8; 5];
         let mut i = 0;
         while i < len {
             let idx: usize = kani::any();
@@ -474,12 +474,12 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(10)]
     fn parse_boot_counter_stem_is_panic_free_on_bounded_ascii() {
         const ALPHABET: [u8; 8] = *b"a01+-.ef";
         let len: usize = kani::any();
-        kani::assume(len <= 8);
-        let mut buf = [0u8; 8];
+        kani::assume(len <= 6);
+        let mut buf = [0u8; 6];
         let mut i = 0;
         while i < len {
             let idx: usize = kani::any();

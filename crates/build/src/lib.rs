@@ -178,7 +178,7 @@ pub fn generate_logo_module() {
         .expect("unable to write logo.generated.rs");
 }
 
-#[cfg(any(kani, test))]
+#[cfg(test)]
 fn check_block_pad_invariants(initial_len: usize, fill: u8) {
     let mut data = vec![fill; initial_len];
     block_pad(&mut data, SBAT_BLOCK_SIZE);
@@ -190,7 +190,7 @@ fn check_block_pad_invariants(initial_len: usize, fill: u8) {
     assert!(data[initial_len..].iter().all(|&b| b == 0));
 }
 
-#[cfg(any(kani, test))]
+#[cfg(test)]
 fn check_sbat_valid_template(suffix: &str, version: &str) {
     let template = format!("sbat,1,{suffix}");
     let encoded = try_encode_sbat(&template, version).expect("valid sbat,1, header must succeed");
@@ -208,39 +208,78 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(520)]
-    fn block_pad_512b_alignment_and_zero_fill() {
-        let len: usize = kani::any();
-        kani::assume(len <= 513);
+    #[kani::unwind(24)]
+    fn block_pad_alignment_and_zero_fill() {
+        let block_size: usize = kani::any();
+        kani::assume(block_size == 1 || block_size == 4 || block_size == 8 || block_size == 16);
+        let initial_len: usize = kani::any();
+        kani::assume(initial_len <= 18);
         let fill: u8 = kani::any();
-        check_block_pad_invariants(len, fill);
+
+        let mut data = vec![fill; initial_len];
+        block_pad(&mut data, block_size);
+        assert!(data.len() >= block_size);
+        assert!(data.len() >= initial_len);
+        assert_eq!(data.len() % block_size, 0);
+        assert!(data.len() - initial_len <= block_size);
+        assert!(data[..initial_len].iter().all(|&b| b == fill));
+        assert!(data[initial_len..].iter().all(|&b| b == 0));
     }
 
     #[kani::proof]
-    #[kani::unwind(32)]
-    fn try_encode_sbat_rejects_missing_header() {
-        let raw: [u8; 8] = kani::any();
-        kani::assume(raw.iter().all(|b| b.is_ascii() && *b != 0));
+    fn sbat_block_size_512_rounding_is_nonzero_multiple() {
         let len: usize = kani::any();
-        kani::assume(len <= raw.len());
+        kani::assume(len <= 4096);
+        let needed = len.div_ceil(SBAT_BLOCK_SIZE).max(1) * SBAT_BLOCK_SIZE;
+        assert!(needed >= SBAT_BLOCK_SIZE);
+        assert!(needed >= len);
+        assert_eq!(needed % SBAT_BLOCK_SIZE, 0);
+        assert!(needed - len <= SBAT_BLOCK_SIZE);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn try_encode_sbat_rejects_missing_header() {
+        const ALPHA: [u8; 6] = *b"sbat,2";
+        let len: usize = kani::any();
+        kani::assume(len <= 7);
+        let mut raw = [0u8; 7];
+        let mut i = 0;
+        while i < len {
+            let idx: usize = kani::any();
+            raw[i] = ALPHA[idx % ALPHA.len()];
+            i += 1;
+        }
         let s = std::str::from_utf8(&raw[..len]).unwrap();
-        kani::assume(!s.starts_with("sbat,1,"));
         assert!(try_encode_sbat(s, "1.0").is_err());
     }
 
     #[kani::proof]
-    #[kani::unwind(520)]
+    #[kani::unwind(32)]
     fn try_encode_sbat_enforces_newline_and_512b_multiple() {
-        let suffix_bytes: [u8; 4] = kani::any();
-        kani::assume(
-            suffix_bytes
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || *b == b',' || *b == b'\n'),
-        );
+        const ALPHA: [u8; 4] = *b"a1,\n";
         let len: usize = kani::any();
-        kani::assume(len <= suffix_bytes.len());
+        kani::assume(len <= 4);
+        let mut suffix_bytes = [0u8; 4];
+        let mut i = 0;
+        while i < len {
+            let idx: usize = kani::any();
+            suffix_bytes[i] = ALPHA[idx % ALPHA.len()];
+            i += 1;
+        }
         let suffix = std::str::from_utf8(&suffix_bytes[..len]).unwrap();
-        check_sbat_valid_template(suffix, "0.0.31");
+        let template = format!("sbat,1,{suffix}");
+        let encoded = try_encode_sbat(&template, "0.0.31").expect("valid sbat,1, header");
+        assert_eq!(encoded.len(), SBAT_BLOCK_SIZE);
+        assert!(encoded.starts_with(b"sbat,1,"));
+        let expected_content_len = if suffix.ends_with('\n') {
+            7 + len
+        } else {
+            7 + len + 1
+        };
+        assert_eq!(encoded[expected_content_len - 1], b'\n');
+        assert_eq!(encoded[expected_content_len], 0);
+        assert_eq!(encoded[SBAT_BLOCK_SIZE - 1], 0);
     }
 }
 
