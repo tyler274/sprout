@@ -1,0 +1,77 @@
+name: secureboot
+
+on:
+  pull_request:
+    branches:
+    - main
+  push:
+    branches:
+    - main
+
+permissions:
+  contents: read # Needed to checkout the repository.
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+  # Only cancel superseded pull request runs, so every push to main is fully checked.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  unit-tests:
+    name: unit tests (tier 0)
+    runs-on: ubuntu-latest
+    steps:
+    - name: harden runner
+      uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+      with:
+        egress-policy: audit
+
+    - name: checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: install rust toolchain
+      run: cargo version
+
+    - name: cargo test host-compatible crates
+      run: cargo test -p edera-sprout-bls -p edera-sprout-build -p edera-sprout-parsing -p edera-sprout-config
+
+  secureboot-swtpm:
+    name: ovmf secure boot + swtpm (tier 1)
+    runs-on: ubuntu-latest
+    steps:
+    - name: harden runner
+      uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+      with:
+        egress-policy: audit
+
+    - name: checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: install qemu, ovmf, swtpm, and signing tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          dosfstools \
+          mtools \
+          openssl \
+          ovmf \
+          parted \
+          python3 \
+          python3-virt-firmware \
+          qemu-system-x86 \
+          sbsigntool \
+          swtpm
+
+    - name: build sprout and test payload
+      run: |
+        cargo version
+        cargo build --target x86_64-unknown-uefi --bin sprout --bin sprout-test-payload
+
+    - name: run headless secure boot and tpm2 harness
+      env:
+        SKIP_BUILD: "1"
+      run: ./hack/dev/secureboot/test.sh debug

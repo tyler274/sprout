@@ -6,6 +6,7 @@ members = [
   "crates/eficore",
   "crates/bls",
   "crates/parsing",
+  "crates/test-payload",
 ]
 resolver = "3"
 

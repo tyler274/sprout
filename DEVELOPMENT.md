@@ -75,6 +75,17 @@ coding agents. QEMU runs in the background with a QMP socket, and its consoles a
 
 `boot.sh` supports this with `QEMU_HEADLESS`, `QEMU_QMP`, `QEMU_SERIAL_FILE`, `QEMU_CONSOLE_FILE` and `QEMU_EXTRA_ARGS`.
 
+### ./hack/dev/secureboot/test.sh
+
+Fast, headless QEMU + OVMF (Secure Boot) + `swtpm` (virtual TPM 2.0) verification harness. It
+generates ephemeral PK/KEK/db keys in a temporary workspace via `sbctl` (falling back to `openssl`
+when `sbctl` is absent), enrolls them into an ephemeral `OVMF_VARS` copy using `virt-fw-vars`, and
+runs positive direct custom-key signed-boot + TPM2 PCR/event-log assertions alongside negative
+tamper-rejection tests (unsigned `sprout.efi`, unsigned target binary, and mutated signed UKI).
+
+See [docs/security/secure-boot-tpm-audit.md](docs/security/secure-boot-tpm-audit.md) for the
+Secure Boot, SBAT, and TPM2 PCR measurement architecture and audit notes.
+
 ## Releasing
 
 Maintainers cut releases as described in [RELEASING.md](RELEASING.md).

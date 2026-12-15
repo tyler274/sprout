@@ -140,6 +140,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "edera-sprout-test-payload"
+version = "0.0.31"
+dependencies = [
+ "edera-sprout-eficore",
+ "hex",
+ "log",
+ "uefi",
+ "uefi-raw",
+]
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
