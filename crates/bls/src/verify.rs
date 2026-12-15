@@ -159,13 +159,25 @@ mod kani_proofs {
         ["", "~", "-", ".", "^", "!", "0", "00", "1", "10", "A", "a"];
 
     #[kani::proof]
-    #[kani::unwind(8)]
-    fn boot_counter_parse_render_roundtrip() {
+    #[kani::unwind(5)]
+    fn boot_counter_parse_render_roundtrip_left_only() {
+        let tries_left: u32 = kani::any();
+        kani::assume(tries_left <= 9);
+        check_boot_counter_roundtrip("g", tries_left, 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(7)]
+    fn boot_counter_parse_render_roundtrip_left_and_done() {
         let tries_left: u32 = kani::any();
         let tries_done: u32 = kani::any();
-        kani::assume(tries_left <= 9 && tries_done <= 9);
+        kani::assume(tries_left <= 9 && (1..=9).contains(&tries_done));
         check_boot_counter_roundtrip("g", tries_left, tries_done);
-        // Also verify a concrete multi-digit counter round-trips cleanly.
+    }
+
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn boot_counter_parse_render_roundtrip_multi_digit() {
         check_boot_counter_roundtrip("g", 12, 34);
     }
 

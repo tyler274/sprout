@@ -372,10 +372,13 @@ impl BootCounter {
     }
 }
 
+/// Single-digit ASCII strings for branch-free decimal appending without `char::encode_utf8`.
+const ASCII_DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
 /// Appends the plain ASCII decimal representation of `value` to `out` without `core::fmt`.
 fn push_u32_decimal(out: &mut String, mut value: u32) {
     if value < 10 {
-        out.push((b'0' + value as u8) as char);
+        out.push_str(ASCII_DIGITS[value as usize]);
         return;
     }
     let mut buf = [0u8; 10];
@@ -389,7 +392,7 @@ fn push_u32_decimal(out: &mut String, mut value: u32) {
         }
     }
     for &byte in &buf[pos..] {
-        out.push(byte as char);
+        out.push_str(ASCII_DIGITS[(byte - b'0') as usize]);
     }
 }
 

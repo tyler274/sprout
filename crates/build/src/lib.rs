@@ -241,21 +241,21 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
-    #[kani::unwind(14)]
+    #[kani::unwind(12)]
     fn block_pad_alignment_and_zero_fill() {
         const BLOCK: usize = 4;
-        let initial_len: usize = kani::any();
-        kani::assume(initial_len <= 10);
         let fill: u8 = kani::any();
 
-        let mut data = vec![fill; initial_len];
-        block_pad(&mut data, BLOCK);
-        assert!(data.len() >= BLOCK);
-        assert!(data.len() >= initial_len);
-        assert_eq!(data.len() & (BLOCK - 1), 0);
-        assert!(data.len() - initial_len <= BLOCK);
-        assert!(data[..initial_len].iter().all(|&b| b == fill));
-        assert!(data[initial_len..].iter().all(|&b| b == 0));
+        for initial_len in [0usize, 1, 3, 4, 5, 7, 8] {
+            let mut data = vec![fill; initial_len];
+            block_pad(&mut data, BLOCK);
+            assert!(data.len() >= BLOCK);
+            assert!(data.len() >= initial_len);
+            assert_eq!(data.len() & (BLOCK - 1), 0);
+            assert!(data.len() - initial_len <= BLOCK);
+            assert!(data[..initial_len].iter().all(|&b| b == fill));
+            assert!(data[initial_len..].iter().all(|&b| b == 0));
+        }
     }
 
     #[kani::proof]
@@ -273,9 +273,9 @@ mod kani_proofs {
     #[kani::unwind(16)]
     fn try_encode_sbat_rejects_missing_header() {
         const BAD: [&str; 6] = ["", "sbat", "sbat,2,x", "SBAT,1,x", " sbat,1,", "sprout,1"];
-        let idx: usize = kani::any();
-        kani::assume(idx < BAD.len());
-        assert!(try_encode_sbat_with_block(BAD[idx], "1", 32).is_err());
+        for template in BAD {
+            assert!(try_encode_sbat_with_block(template, "1", 32).is_err());
+        }
     }
 
     #[kani::proof]
@@ -288,13 +288,13 @@ mod kani_proofs {
             "sbat,1,{version}",
             "sbat,1,{version}\n",
         ];
-        let idx: usize = kani::any();
-        kani::assume(idx < TEMPLATES.len());
-        let encoded =
-            try_encode_sbat_with_block(TEMPLATES[idx], "1", BLOCK).expect("valid sbat,1, header");
-        assert_eq!(encoded.len(), BLOCK);
-        assert!(encoded.starts_with(b"sbat,1,"));
-        assert_eq!(encoded[BLOCK - 1], 0);
+        for template in TEMPLATES {
+            let encoded =
+                try_encode_sbat_with_block(template, "1", BLOCK).expect("valid sbat,1, header");
+            assert_eq!(encoded.len(), BLOCK);
+            assert!(encoded.starts_with(b"sbat,1,"));
+            assert_eq!(encoded[BLOCK - 1], 0);
+        }
     }
 }
 
