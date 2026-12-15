@@ -6,6 +6,9 @@
 #![no_std]
 extern crate alloc;
 
+/// Hardened UEFI global allocator backed by ElyMalloc.
+pub mod allocator;
+
 /// Installing a devicetree for the image that is started.
 pub mod devicetree;
 

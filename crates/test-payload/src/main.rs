@@ -186,6 +186,10 @@ fn efi_main() -> Status {
     }
 
     info!("SPROUT_TEST_PAYLOAD_START");
+    info!(
+        "ALLOCATOR=elymalloc mem_attr={}",
+        u8::from(eficore::allocator::has_memory_attribute_protocol())
+    );
     report_secure_boot();
     report_bootloader_interface();
     info!("LOAD_OPTIONS={}", read_load_options());

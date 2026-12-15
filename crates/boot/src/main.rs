@@ -164,6 +164,14 @@ fn run(reboot_on_error: &mut bool) -> Result<()> {
         if shim_loaded { "present" } else { "absent" },
         active_pcr_banks
     );
+    info!(
+        "allocator: elymalloc (mi_secure, mem_attr={})",
+        if eficore::allocator::has_memory_attribute_protocol() {
+            "yes"
+        } else {
+            "no"
+        }
+    );
 
     // Parse the options to the sprout executable.
     let options = SproutOptions::parse().context("unable to parse options")?;
@@ -819,6 +827,20 @@ fn efi_main() -> Status {
         error!("unable to initialize environment: {}", error);
         return Status::ABORTED;
     }
+
+    // Register an ExitBootServices notification so ElyMalloc's Boot Services pointers are
+    // severed atomically if a chainloaded image exits Boot Services. Dropped cleanly if
+    // Sprout returns to firmware without exiting Boot Services.
+    let _ebs_guard = match eficore::allocator::register_exit_boot_services_hook() {
+        Ok(guard) => Some(guard),
+        Err(error) => {
+            warn!(
+                "unable to register ExitBootServices allocator hook: {:#}",
+                error
+            );
+            None
+        }
+    };
 
     // Run Sprout, then handle the error.
     let mut reboot_on_error = false;
