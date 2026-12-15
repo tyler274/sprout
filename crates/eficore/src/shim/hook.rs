@@ -183,9 +183,8 @@ impl SecurityHook {
         file_size: usize,
         boot_policy: Boolean,
     ) -> Status {
-        // The path and file buffer are optional, and the shim can't verify without them.
-        // The shim also doesn't support the boot policy.
-        if path.is_null() || file_buffer.is_null() || bool::from(boot_policy) {
+        // The shim verifies in-memory PE buffers and does not support BootPolicy=true.
+        if file_buffer.is_null() || file_size == 0 || bool::from(boot_policy) {
             // SAFETY: The arguments are passed through unchanged from the firmware.
             return unsafe {
                 Self::original_file_authentication(this, path, file_buffer, file_size, boot_policy)
@@ -195,8 +194,8 @@ impl SecurityHook {
         // Construct a slice out of the file buffer and size.
         let buffer = unsafe { slice::from_raw_parts(file_buffer, file_size) };
 
-        // Construct a shim input from the path.
-        let input = ShimInput::SecurityHookBuffer(Some(path), buffer);
+        // Construct a shim input from the buffer and optional path.
+        let input = ShimInput::SecurityHookBuffer((!path.is_null()).then_some(path), buffer);
 
         // Verify the input, if it fails, call the original hook.
         if !Self::verify(input) {
@@ -225,15 +224,12 @@ impl SecurityHook {
             return Ok(false);
         };
 
-        // Open the security arch protocol.
-        let mut arch_protocol =
-            uefi::boot::open_protocol_exclusive::<SecurityArchProtocol>(hook_arch)
-                .context("unable to open security arch protocol")?;
+        // Open the security arch protocols via GetProtocol so we do not disconnect firmware consumers.
+        let mut arch_protocol = crate::handle::open_shared::<SecurityArchProtocol>(hook_arch)
+            .context("unable to open security arch protocol")?;
 
-        // Open the security arch2 protocol.
-        let mut arch_protocol2 =
-            uefi::boot::open_protocol_exclusive::<SecurityArch2Protocol>(hook_arch2)
-                .context("unable to open security arch2 protocol")?;
+        let mut arch_protocol2 = crate::handle::open_shared::<SecurityArch2Protocol>(hook_arch2)
+            .context("unable to open security arch2 protocol")?;
 
         // Construct the global state to store.
         let state = SecurityHookState {
@@ -279,15 +275,12 @@ impl SecurityHook {
             return Ok(());
         };
 
-        // Open the security arch protocol.
-        let mut arch_protocol =
-            uefi::boot::open_protocol_exclusive::<SecurityArchProtocol>(hook_arch)
-                .context("unable to open security arch protocol")?;
+        // Open the security arch protocols via GetProtocol so we do not disconnect firmware consumers.
+        let mut arch_protocol = crate::handle::open_shared::<SecurityArchProtocol>(hook_arch)
+            .context("unable to open security arch protocol")?;
 
-        // Open the security arch2 protocol.
-        let mut arch_protocol2 =
-            uefi::boot::open_protocol_exclusive::<SecurityArch2Protocol>(hook_arch2)
-                .context("unable to open security arch2 protocol")?;
+        let mut arch_protocol2 = crate::handle::open_shared::<SecurityArch2Protocol>(hook_arch2)
+            .context("unable to open security arch2 protocol")?;
 
         // Acquire the lock to the global state.
         let mut global_state = GLOBAL_HOOK_STATE.lock();

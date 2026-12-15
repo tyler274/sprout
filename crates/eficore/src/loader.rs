@@ -3,9 +3,12 @@ use crate::secure::SecureBoot;
 use crate::shim::hook::SecurityHook;
 use crate::shim::{ShimInput, ShimSupport};
 use anyhow::{Context, Result, bail};
+use core::ffi::c_void;
+use core::ptr;
 use log::warn;
 use uefi::Handle;
-use uefi::boot::LoadImageSource;
+use uefi::proto::device_path::DevicePath;
+use uefi_raw::{Boolean, Status};
 
 /// Represents EFI image sources generically.
 pub mod source;
@@ -65,6 +68,66 @@ impl<'source> ImageLoadRequest<'source> {
 pub struct ImageLoader;
 
 impl ImageLoader {
+    /// Loads a UEFI image from `buffer` via `EFI_BOOT_SERVICES.LoadImage`.
+    ///
+    /// Per UEFI specification §7.4.1, when Secure Boot rejects an image with
+    /// `EFI_SECURITY_VIOLATION`, firmware still loads the image and returns a non-null
+    /// `ImageHandle` that must not be started and must be unloaded by the caller.
+    /// This helper unloads that handle immediately so rejected images do not leak memory.
+    fn load_image_from_buffer(
+        current_image: Handle,
+        buffer: &[u8],
+        file_path: Option<&DevicePath>,
+    ) -> Result<Handle> {
+        let system_table =
+            uefi::table::system_table_raw().context("unable to access UEFI system table")?;
+        // SAFETY: Boot services are active whenever `ImageLoader::load` is called.
+        let boot_services = unsafe {
+            let bt_ptr = (*system_table.as_ptr()).boot_services;
+            if bt_ptr.is_null() {
+                bail!("UEFI boot services table is null");
+            }
+            &*bt_ptr
+        };
+
+        let device_path_ptr = file_path.map_or(ptr::null(), DevicePath::as_ffi_ptr).cast();
+        let mut image_handle: *mut c_void = ptr::null_mut();
+
+        // SAFETY: `device_path_ptr` (when non-null) and `buffer` are valid for the duration
+        // of the synchronous `LoadImage` call, and `image_handle` is a valid out-pointer.
+        let status = unsafe {
+            (boot_services.load_image)(
+                Boolean::FALSE,
+                current_image.as_ptr(),
+                device_path_ptr,
+                buffer.as_ptr().cast(),
+                buffer.len(),
+                &raw mut image_handle,
+            )
+        };
+
+        if status == Status::SECURITY_VIOLATION && !image_handle.is_null() {
+            // SAFETY: Firmware returned a valid loaded image handle with SECURITY_VIOLATION
+            // that must be unloaded rather than started.
+            let unload_status = unsafe { (boot_services.unload_image)(image_handle) };
+            if !unload_status.is_success() {
+                warn!(
+                    "unable to unload image rejected with SECURITY_VIOLATION: {}",
+                    unload_status
+                );
+            }
+        }
+
+        if !status.is_success() {
+            return Err(uefi::Error::from(status)).context("unable to load image");
+        }
+
+        // SAFETY: On `Status::SUCCESS`, firmware guarantees `image_handle` is a valid handle.
+        let handle = unsafe { Handle::from_ptr(image_handle) }
+            .context("firmware returned a null image handle on LoadImage success")?;
+        Ok(handle)
+    }
+
     /// Load an image using the image `request` which allows
     pub fn load(request: ImageLoadRequest) -> Result<ImageHandle> {
         // Determine whether Secure Boot is enabled.
@@ -98,11 +161,8 @@ impl ImageLoader {
             .into_owned_data_buffer()
             .context("unable to convert input to loaded data buffer")?;
 
-        // Constructs a LoadImageSource from the input.
-        let source = LoadImageSource::FromBuffer {
-            buffer: input.buffer().context("unable to get buffer from input")?,
-            file_path: input.file_path(),
-        };
+        let buffer = input.buffer().context("unable to get buffer from input")?;
+        let file_path = input.file_path();
 
         // If the security hook is required, install it right before loading the image.
         // Installing it here ensures that an error while preparing the image can't
@@ -116,8 +176,9 @@ impl ImageLoader {
             }
         }
 
-        // Loads the image using Boot Services LoadImage function.
-        let result = uefi::boot::load_image(current_image, source).context("unable to load image");
+        // Loads the image using Boot Services LoadImage function, cleaning up any handle
+        // left behind on EFI_SECURITY_VIOLATION.
+        let result = Self::load_image_from_buffer(current_image, buffer, file_path);
 
         // If the security override is required, we will uninstall the security hook.
         if requires_security_hook {

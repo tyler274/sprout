@@ -15,6 +15,7 @@ use eficore::loader::{ImageLoadRequest, ImageLoader};
 use eficore::media_loader::MediaLoaderHandle;
 use eficore::media_loader::constants::linux::LINUX_EFI_INITRD_MEDIA_GUID;
 use eficore::path::ResolvedPath;
+use eficore::platform::tpm::PlatformTpm;
 use eficore::secure::SecureBoot;
 use log::warn;
 use uefi::proto::loaded_image::LoadedImage;
@@ -75,6 +76,12 @@ fn install_devicetree(context: &Rc<SproutContext>, path: &str) -> Result<Option<
         return Ok(None);
     }
     let content = resolved.read_file().context("unable to read devicetree")?;
+    PlatformTpm::log_event(
+        PlatformTpm::PCR_BOOT_LOADER_CONFIG,
+        &content,
+        "sprout: devicetree",
+    )
+    .context("unable to measure devicetree into the TPM")?;
     let devicetree = DeviceTree::install(&content).context("unable to install the devicetree")?;
     Ok(Some(devicetree))
 }
@@ -121,14 +128,26 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
     let mut unload_guard = UnloadGuard(Some(*image.handle()));
 
     // Stamp and combine the options to pass to the image.
-    let options = combine_options(context.stamp_iter(configuration.options.iter()));
+    let options_text = combine_options(context.stamp_iter(configuration.options.iter()));
+
+    // Measure non-empty load options into PCR 12 (kernel parameters) before handoff.
+    // The edera action passes empty options here because it measures xen options and
+    // dom0 cmdline separately into PCR 12.
+    if !options_text.is_empty() {
+        PlatformTpm::log_event(
+            PlatformTpm::PCR_KERNEL_PARAMETERS,
+            options_text.as_bytes(),
+            "sprout: chainload options",
+        )
+        .context("unable to measure chainload options into the TPM")?;
+    }
 
     // Pass the load options to the image.
     // If no options are provided, the resulting string will be empty.
     // The options are pinned and boxed to ensure that they are valid for the lifetime of this
     // function, which ensures the lifetime of the options for the image runtime.
     let options = Box::pin(
-        CString16::try_from(&options[..])
+        CString16::try_from(&options_text[..])
             .context("unable to convert chainloader options to CString16")?,
     );
 

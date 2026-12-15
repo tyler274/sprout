@@ -23,7 +23,9 @@ use eficore::{
     bootloader_interface::{BootloaderInterface, BootloaderInterfaceTimeout},
     partition::PartitionGuidForm,
     platform::{timer::PlatformTimer, tpm::PlatformTpm},
+    secure::SecureBoot,
     setup,
+    shim::ShimSupport,
 };
 use log::{error, info, warn};
 use uefi::{entry, proto::device_path::LoadedImageDevicePath, runtime::ResetType};
@@ -141,10 +143,26 @@ fn run(reboot_on_error: &mut bool) -> Result<()> {
         warn!("unable to determine the active TPM PCR banks: {}", error);
         0
     });
-    // Tell the bootloader interface what the number of active PCR banks is.
+    // Tell the bootloader interface what the active TPM2 PCR banks bitmap is.
     advisory(
         BootloaderInterface::set_tpm2_active_pcr_banks(active_pcr_banks)
             .context("unable to set tpm2 active PCR banks in bootloader interface"),
+    );
+
+    // Log Secure Boot, Shim, and TPM2 posture for boot diagnostics.
+    let secure_boot_mode = SecureBoot::mode().unwrap_or_else(|error| {
+        warn!("unable to determine Secure Boot mode: {:#}", error);
+        eficore::secure::SecureBootMode::Disabled
+    });
+    let shim_loaded = ShimSupport::loaded().unwrap_or_else(|error| {
+        warn!("unable to determine Shim presence: {:#}", error);
+        false
+    });
+    info!(
+        "security posture: secure_boot={}, shim={}, tpm2_pcr_banks=0x{:08x}",
+        secure_boot_mode,
+        if shim_loaded { "present" } else { "absent" },
+        active_pcr_banks
     );
 
     // Parse the options to the sprout executable.

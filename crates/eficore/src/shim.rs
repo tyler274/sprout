@@ -175,8 +175,8 @@ impl ShimSupport {
         let handle = crate::handle::find_handle(&Self::SHIM_LOCK_GUID)
             .context("unable to find shim lock protocol")?
             .ok_or_else(|| anyhow!("unable to find shim lock protocol"))?;
-        // Acquire the protocol exclusively to the shim lock.
-        let protocol = uefi::boot::open_protocol_exclusive::<ShimLockProtocol>(handle)
+        // Acquire the protocol via GetProtocol so we do not forcibly disconnect other consumers.
+        let protocol = crate::handle::open_shared::<ShimLockProtocol>(handle)
             .context("unable to open shim lock protocol")?;
 
         // If the input type is a device path, we need to load the data.

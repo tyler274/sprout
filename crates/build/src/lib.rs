@@ -24,6 +24,22 @@ fn block_pad(data: &mut Vec<u8>, block_size: usize) {
     }
 }
 
+/// Formats and pads an SBAT CSV template with `version` to a 512-byte multiple,
+/// validating the required `sbat,1,` header and trailing newline.
+fn encode_sbat(sbat_template: &str, version: &str) -> Vec<u8> {
+    let mut sbat = sbat_template.replace("{version}", version);
+    assert!(
+        sbat.starts_with("sbat,1,"),
+        "sbat.csv must start with the sbat,1 header record"
+    );
+    if !sbat.ends_with('\n') {
+        sbat.push('\n');
+    }
+    let mut encoded = sbat.into_bytes();
+    block_pad(&mut encoded, SBAT_BLOCK_SIZE);
+    encoded
+}
+
 /// Generate an .sbat link section module. This should be coupled with including the sbat module in
 /// the crate that intends to embed the sbat section.
 /// We intake a sbat.template.csv file in the calling crate and output a sbat.dat
@@ -63,14 +79,8 @@ pub fn generate_sbat_module() {
     let sbat_template =
         fs::read_to_string(&sbat_template_file).expect("unable to read sbat.csv file");
 
-    // Replace the version placeholder in the template with the actual version.
-    let sbat = sbat_template.replace("{version}", &version);
-
-    // Encode the sbat.csv as bytes.
-    let mut encoded = sbat.as_bytes().to_vec();
-
-    // Pad the sbat.csv to the required block size.
-    block_pad(&mut encoded, SBAT_BLOCK_SIZE);
+    // Format, validate, and pad the SBAT section to a multiple of 512 bytes.
+    let encoded = encode_sbat(&sbat_template, &version);
 
     // Write the sbat.out file to the output directory.
     fs::write(&out_file, &encoded).expect("unable to write sbat.out");
@@ -159,4 +169,30 @@ pub fn generate_logo_module() {
     // Write the logo.generated.rs file to the output directory.
     fs::write(output_dir.join("logo.generated.rs"), logo_rs)
         .expect("unable to write logo.generated.rs");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_sbat_replaces_version_adds_newline_and_pads_to_512() {
+        let template = "sbat,1,SBAT Version,sbat,1,https://example.com\nsprout,1,Edera,sprout,{version},https://sprout.edera.dev";
+        let encoded = encode_sbat(template, "0.0.31");
+        assert_eq!(encoded.len(), SBAT_BLOCK_SIZE);
+        let text = std::str::from_utf8(&encoded)
+            .unwrap()
+            .trim_end_matches('\0');
+        assert!(text.ends_with('\n'));
+        assert!(text.contains("sprout,1,Edera,sprout,0.0.31,https://sprout.edera.dev\n"));
+    }
+
+    #[test]
+    #[should_panic(expected = "sbat,1 header")]
+    fn encode_sbat_rejects_missing_header() {
+        let _ = encode_sbat(
+            "sprout,1,Edera,sprout,{version},https://sprout.edera.dev\n",
+            "0.0.31",
+        );
+    }
 }
