@@ -12,6 +12,9 @@ pub mod allocator;
 /// Installing a devicetree for the image that is started.
 pub mod devicetree;
 
+/// RAII drop guard (compatible with Rust 1.100 `core::mem::DropGuard`).
+pub mod guard;
+
 /// EFI handle helpers.
 pub mod handle;
 

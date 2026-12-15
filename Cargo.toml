@@ -18,6 +18,9 @@ homepage = "https://sprout.edera.dev"
 repository = "https://github.com/edera-dev/sprout"
 edition = "2024"
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [workspace.dependencies]
 bitflags = "2.13.2"
 log = "0.4.34"

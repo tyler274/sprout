@@ -10,6 +10,8 @@ use core::{cmp::Ordering, iter::Peekable, str::FromStr};
 mod loader_conf;
 mod pe;
 mod uki;
+#[cfg(any(kani, test))]
+mod verify;
 
 pub use loader_conf::{LoaderConf, LoaderTimeout, RebootOnError};
 pub use pe::{

@@ -10,6 +10,9 @@ publish = false
 
 [workspace]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [dependencies]
 anyhow = "1.0.105"
 hex = "0.4.3"

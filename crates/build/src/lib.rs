@@ -24,20 +24,27 @@ fn block_pad(data: &mut Vec<u8>, block_size: usize) {
     }
 }
 
-/// Formats and pads an SBAT CSV template with `version` to a 512-byte multiple,
-/// validating the required `sbat,1,` header and trailing newline.
-fn encode_sbat(sbat_template: &str, version: &str) -> Vec<u8> {
+/// Fallible SBAT CSV encoder used by [`encode_sbat`] and verified by formal proofs.
+///
+/// Validates the required `sbat,1,` header record, substitutes `{version}`, guarantees a trailing
+/// newline before padding, and pads to a non-zero 512-byte multiple with NUL bytes.
+fn try_encode_sbat(sbat_template: &str, version: &str) -> Result<Vec<u8>, &'static str> {
     let mut sbat = sbat_template.replace("{version}", version);
-    assert!(
-        sbat.starts_with("sbat,1,"),
-        "sbat.csv must start with the sbat,1 header record"
-    );
+    if !sbat.starts_with("sbat,1,") {
+        return Err("sbat.csv must start with the sbat,1 header record");
+    }
     if !sbat.ends_with('\n') {
         sbat.push('\n');
     }
     let mut encoded = sbat.into_bytes();
     block_pad(&mut encoded, SBAT_BLOCK_SIZE);
-    encoded
+    Ok(encoded)
+}
+
+/// Formats and pads an SBAT CSV template with `version` to a 512-byte multiple,
+/// validating the required `sbat,1,` header and trailing newline.
+fn encode_sbat(sbat_template: &str, version: &str) -> Vec<u8> {
+    try_encode_sbat(sbat_template, version).unwrap_or_else(|msg| panic!("{msg}"))
 }
 
 /// Generate an .sbat link section module. This should be coupled with including the sbat module in
@@ -171,6 +178,72 @@ pub fn generate_logo_module() {
         .expect("unable to write logo.generated.rs");
 }
 
+#[cfg(any(kani, test))]
+fn check_block_pad_invariants(initial_len: usize, fill: u8) {
+    let mut data = vec![fill; initial_len];
+    block_pad(&mut data, SBAT_BLOCK_SIZE);
+    assert!(data.len() >= SBAT_BLOCK_SIZE);
+    assert!(data.len() >= initial_len);
+    assert_eq!(data.len() % SBAT_BLOCK_SIZE, 0);
+    assert!(data.len() - initial_len <= SBAT_BLOCK_SIZE);
+    assert!(data[..initial_len].iter().all(|&b| b == fill));
+    assert!(data[initial_len..].iter().all(|&b| b == 0));
+}
+
+#[cfg(any(kani, test))]
+fn check_sbat_valid_template(suffix: &str, version: &str) {
+    let template = format!("sbat,1,{suffix}");
+    let encoded = try_encode_sbat(&template, version).expect("valid sbat,1, header must succeed");
+    assert!(encoded.len() >= SBAT_BLOCK_SIZE);
+    assert_eq!(encoded.len() % SBAT_BLOCK_SIZE, 0);
+    assert!(encoded.starts_with(b"sbat,1,"));
+    let trimmed = std::str::from_utf8(&encoded)
+        .expect("ASCII/UTF-8 template produces valid UTF-8")
+        .trim_end_matches('\0');
+    assert!(trimmed.ends_with('\n'));
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(520)]
+    fn block_pad_512b_alignment_and_zero_fill() {
+        let len: usize = kani::any();
+        kani::assume(len <= 513);
+        let fill: u8 = kani::any();
+        check_block_pad_invariants(len, fill);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn try_encode_sbat_rejects_missing_header() {
+        let raw: [u8; 8] = kani::any();
+        kani::assume(raw.iter().all(|b| b.is_ascii() && *b != 0));
+        let len: usize = kani::any();
+        kani::assume(len <= raw.len());
+        let s = std::str::from_utf8(&raw[..len]).unwrap();
+        kani::assume(!s.starts_with("sbat,1,"));
+        assert!(try_encode_sbat(s, "1.0").is_err());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(520)]
+    fn try_encode_sbat_enforces_newline_and_512b_multiple() {
+        let suffix_bytes: [u8; 4] = kani::any();
+        kani::assume(
+            suffix_bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b',' || *b == b'\n'),
+        );
+        let len: usize = kani::any();
+        kani::assume(len <= suffix_bytes.len());
+        let suffix = std::str::from_utf8(&suffix_bytes[..len]).unwrap();
+        check_sbat_valid_template(suffix, "0.0.31");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +267,27 @@ mod tests {
             "sprout,1,Edera,sprout,{version},https://sprout.edera.dev\n",
             "0.0.31",
         );
+    }
+
+    #[test]
+    fn twin_block_pad_boundary_lengths() {
+        for len in [0usize, 1, 2, 511, 512, 513, 1023, 1024, 1025] {
+            check_block_pad_invariants(len, 0xA5);
+        }
+    }
+
+    #[test]
+    fn twin_try_encode_sbat_header_and_alignment() {
+        for bad in ["", "sbat", "sbat,2,foo", "SBAT,1,foo", " sbat,1,foo"] {
+            assert!(try_encode_sbat(bad, "0.0.31").is_err(), "{bad:?}");
+        }
+        for suffix in [
+            "",
+            "\n",
+            "SBAT\nsprout,1,Edera,sprout,{version}",
+            &"a".repeat(600),
+        ] {
+            check_sbat_valid_template(suffix, "0.0.31");
+        }
     }
 }

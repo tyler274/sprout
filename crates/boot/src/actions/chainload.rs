@@ -10,6 +10,7 @@ use edera_sprout_config::actions::chainload::ChainloadConfiguration;
 use edera_sprout_parsing::{append_initrd, combine_options, empty_is_none};
 use eficore::bootloader_interface::BootloaderInterface;
 use eficore::devicetree::DeviceTree;
+use eficore::guard::DropGuard;
 use eficore::loader::source::ImageSource;
 use eficore::loader::{ImageLoadRequest, ImageLoader};
 use eficore::media_loader::MediaLoaderHandle;
@@ -18,8 +19,8 @@ use eficore::path::ResolvedPath;
 use eficore::platform::tpm::PlatformTpm;
 use eficore::secure::SecureBoot;
 use log::warn;
+use uefi::CString16;
 use uefi::proto::loaded_image::LoadedImage;
-use uefi::{CString16, Handle};
 
 /// Read the initrd at the stamped `path` relative to the sprout image.
 /// Provides [None] if the path refers to the root of a filesystem rather than a file.
@@ -86,20 +87,6 @@ fn install_devicetree(context: &Rc<SproutContext>, path: &str) -> Result<Option<
     Ok(Some(devicetree))
 }
 
-/// Unloads the image with the contained handle when dropped, unless the handle is taken.
-/// This ensures that an image that is loaded but never started is not left in memory.
-struct UnloadGuard(Option<Handle>);
-
-impl Drop for UnloadGuard {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take()
-            && let Err(error) = uefi::boot::unload_image(handle)
-        {
-            warn!("unable to unload image: {}", error);
-        }
-    }
-}
-
 /// Executes the chainload action using the specified `configuration` inside the provided `context`.
 pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfiguration) -> Result<()> {
     // The initrd can be provided as either a single initrd or a chain, but not both.
@@ -125,7 +112,11 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
     let image = ImageLoader::load(request)?;
 
     // Unload the image if an error occurs before it is started.
-    let mut unload_guard = UnloadGuard(Some(*image.handle()));
+    let unload_guard = DropGuard::new(*image.handle(), |handle| {
+        if let Err(error) = uefi::boot::unload_image(handle) {
+            warn!("unable to unload image: {}", error);
+        }
+    });
 
     // Stamp and combine the options to pass to the image.
     let options_text = combine_options(context.stamp_iter(configuration.options.iter()));
@@ -263,13 +254,13 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
 
     // The image is about to be started, so it is no longer ours to unload.
     // Once started, the image is unloaded by the firmware when it exits.
-    unload_guard.0 = None;
+    let image_handle = unload_guard.dismiss();
 
     // Start the loaded image.
     // This call might return, or it may pass full control to another image that will never return.
     // Capture the result to ensure we can return an error if the image fails to start, but only
     // after the optional initrd has been unregistered.
-    let result = uefi::boot::start_image(*image.handle());
+    let result = uefi::boot::start_image(image_handle);
 
     // Assert there was no error starting the image.
     result.context("unable to start image")?;

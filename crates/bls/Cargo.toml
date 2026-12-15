@@ -13,6 +13,9 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 
+[lints]
+workspace = true
+
 [lib]
 name = "edera_sprout_bls"
 path = "src/lib.rs"

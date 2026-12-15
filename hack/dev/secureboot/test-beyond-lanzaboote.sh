@@ -44,7 +44,9 @@ for cmd in qemu-system-x86_64 swtpm sbsign sbverify openssl virt-fw-vars parted 
 done
 
 find_ovmf() {
-	if [[ -n "${OVMF_CODE:-}" && -n "${OVMF_VARS:-}" ]]; then
+	OVMF_CODE="${OVMF_CODE:-${OVMF_CODE_PATH:-}}"
+	OVMF_VARS="${OVMF_VARS:-${OVMF_VARS_PATH:-}}"
+	if [[ -n "${OVMF_CODE}" && -n "${OVMF_VARS}" ]]; then
 		return 0
 	fi
 	local pair

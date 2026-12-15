@@ -87,3 +87,31 @@ jobs:
         ./hack/dev/secureboot/test.sh debug
         ./hack/dev/secureboot/test-nixos-tool.sh debug
         ./hack/dev/secureboot/test-beyond-lanzaboote.sh debug
+
+  kani-verify:
+    name: kani formal verification (tier 2)
+    runs-on: ubuntu-latest
+    steps:
+    - name: harden runner
+      uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+      with:
+        egress-policy: audit
+
+    - name: checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: install kani verifier
+      run: |
+        cargo install --locked kani-verifier
+        cargo kani setup
+
+    - name: verify edera-sprout-bls proofs
+      run: cargo kani -p edera-sprout-bls
+
+    - name: verify edera-sprout-build proofs
+      run: cargo kani -p edera-sprout-build
+
+    - name: verify sprout-nixos-tool proofs
+      run: cargo kani --manifest-path crates/nixos-tool/Cargo.toml

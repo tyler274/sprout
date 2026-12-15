@@ -55,6 +55,22 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// Validates that `rel` is a safe relative path confined inside the ESP root.
+///
+/// Rejects empty paths, leading `/` or `\` (absolute paths), NUL bytes, drive-letter prefixes
+/// (`:`), and any `..` or `.` traversal path segment across both POSIX and UEFI separators.
+pub fn is_safe_esp_rel_path(rel: &str) -> bool {
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+        || rel.bytes().any(|b| b == 0 || b == b':')
+    {
+        return false;
+    }
+    !rel.split(['/', '\\'])
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+}
+
 /// Parses a BLS Type #2 UKI filename (`<stem>.efi`, `<stem>+<tries>.efi`, or
 /// `<stem>+<tries>-<done>.efi`) and returns its canonical `<stem>` without extension or counter.
 pub fn parse_boot_counter_stem(file_name: &str) -> Option<&str> {
@@ -119,7 +135,7 @@ pub fn find_boot_counted_variants(dir: &Path, stem: &str) -> Result<Vec<String>>
 /// Resolves a recorded managed ESP relative path to its live path on disk, accounting for in-place
 /// `systemd-bless-boot` / Sprout boot-counter renames (e.g., `+3.efi` -> `+2-1.efi` -> `.efi`).
 pub fn resolve_existing_rel_path(esp_root: &Path, recorded_rel: &str) -> Result<Option<String>> {
-    if recorded_rel.starts_with('/') || recorded_rel.contains("..") {
+    if !is_safe_esp_rel_path(recorded_rel) {
         return Ok(None);
     }
     if esp_root.join(recorded_rel).is_file() {
@@ -226,6 +242,68 @@ pub fn select_kept_generations(
         .collect()
 }
 
+/// Pure GC planner deciding which relative ESP paths may be removed given:
+/// - `previous_managed`: relative paths previously owned by `sprout-nixos-tool`,
+/// - `active_managed`: relative paths owned by the current install, and
+/// - `disk_files`: relative paths currently present on disk.
+///
+/// Guarantees:
+/// - Never selects any unsafe / traversal path (`!is_safe_esp_rel_path`).
+/// - Never selects any path in `active_managed`.
+/// - Never selects any `.efi` path whose `(parent, boot_counter_stem)` is still active.
+/// - Never selects any foreign/untracked file whose exact path or boot-counter stem was not in
+///   `previous_managed`.
+pub fn plan_gc_removals(
+    previous_managed: &BTreeSet<String>,
+    active_managed: &BTreeSet<String>,
+    disk_files: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let active_stems: BTreeSet<(String, String)> = active_managed
+        .iter()
+        .filter(|rel| is_safe_esp_rel_path(rel))
+        .filter_map(|rel| split_efi_parent_and_stem(rel))
+        .collect();
+
+    let mut stale_stems: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut removals = BTreeSet::new();
+
+    for rel in previous_managed.difference(active_managed) {
+        if !is_safe_esp_rel_path(rel) {
+            continue;
+        }
+        let stem_pair = split_efi_parent_and_stem(rel);
+        if let Some(ref pair) = stem_pair
+            && active_stems.contains(pair)
+        {
+            // A boot-counter rename of a still-active stem is handled during install;
+            // never let GC delete an active stem.
+            continue;
+        }
+        if disk_files.contains(rel) {
+            removals.insert(rel.clone());
+        }
+        if let Some(pair) = stem_pair {
+            stale_stems.insert(pair);
+        }
+    }
+
+    // Also remove any in-place boot-counter-renamed variants (`+tries-done` / blessed `.efi`)
+    // belonging strictly to stale managed stems.
+    for candidate in disk_files {
+        if !is_safe_esp_rel_path(candidate) || active_managed.contains(candidate) {
+            continue;
+        }
+        if let Some(pair) = split_efi_parent_and_stem(candidate)
+            && stale_stems.contains(&pair)
+            && !active_stems.contains(&pair)
+        {
+            removals.insert(candidate.clone());
+        }
+    }
+
+    removals
+}
+
 /// Garbage-collects stale files previously owned by `sprout-nixos-tool` that are no longer in
 /// `active_managed_files`, including boot-counter-renamed variants (`+tries-done`) of stale
 /// managed UKI stems. Foreign/untracked ESP files are never removed.
@@ -235,34 +313,19 @@ pub fn gc_stale_managed_files(
     active_managed: &BTreeSet<String>,
     dry_run: bool,
 ) -> Result<Vec<PathBuf>> {
-    let active_stems: BTreeSet<(String, String)> = active_managed
-        .iter()
-        .filter_map(|rel| split_efi_parent_and_stem(rel))
-        .collect();
-
-    let mut removed = Vec::new();
-    let mut seen_removed = BTreeSet::new();
+    // Collect candidate files present on disk within the directories touched by `previous_managed`.
+    let mut disk_files = BTreeSet::new();
+    let mut scanned_dirs = BTreeSet::new();
 
     for rel in previous_managed.difference(active_managed) {
-        // Refuse any path traversal or absolute path even if state file was corrupted.
-        if rel.starts_with('/') || rel.contains("..") {
+        if !is_safe_esp_rel_path(rel) {
             continue;
         }
-        let full = esp_root.join(rel);
-        if full.is_file() && seen_removed.insert(full.clone()) {
-            if !dry_run {
-                fs::remove_file(&full).with_context(|| {
-                    format!("unable to remove stale ESP file {}", full.display())
-                })?;
-            }
-            removed.push(full);
+        if esp_root.join(rel).is_file() {
+            disk_files.insert(rel.clone());
         }
-
-        // If a previously managed UKI was renamed in place by Sprout or `systemd-bless-boot`
-        // (e.g. `foo+3.efi` -> `foo+0-3.efi` or `foo.efi`) and its stem is no longer active,
-        // prune the renamed variant as well.
         if let Some((parent, stem)) = split_efi_parent_and_stem(rel)
-            && !active_stems.contains(&(parent.clone(), stem.clone()))
+            && scanned_dirs.insert((parent.clone(), stem.clone()))
         {
             let dir = if parent.is_empty() {
                 esp_root.to_path_buf()
@@ -270,37 +333,44 @@ pub fn gc_stale_managed_files(
                 esp_root.join(&parent)
             };
             for variant in find_boot_counted_variants(&dir, &stem)? {
-                let candidate = dir.join(&variant);
-                if candidate.is_file() && seen_removed.insert(candidate.clone()) {
-                    if !dry_run {
-                        fs::remove_file(&candidate).with_context(|| {
-                            format!(
-                                "unable to remove stale boot-counted ESP file {}",
-                                candidate.display()
-                            )
-                        })?;
-                    }
-                    removed.push(candidate);
-                }
+                let candidate_rel = if parent.is_empty() {
+                    variant
+                } else {
+                    format!("{}/{}", parent, variant)
+                };
+                disk_files.insert(candidate_rel);
             }
+        }
+    }
+
+    let planned = plan_gc_removals(previous_managed, active_managed, &disk_files);
+    let mut removed = Vec::new();
+    for rel in planned {
+        let full = esp_root.join(&rel);
+        if full.is_file() {
+            if !dry_run {
+                fs::remove_file(&full).with_context(|| {
+                    format!("unable to remove stale ESP file {}", full.display())
+                })?;
+            }
+            removed.push(full);
         }
     }
     Ok(removed)
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(kani, test))]
+mod verify_helpers {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn make_gen(id: u64, is_current: bool) -> GenerationSpec {
+    pub fn make_gen(id: u64, is_current: bool) -> GenerationSpec {
         GenerationSpec {
             id,
             profile: None,
             title: "NixOS".into(),
             version: format!("Generation {}", id),
             sort_key: "nixos".into(),
-            kernel: PathBuf::from(format!("/nix/store/{}-bzImage", id)),
+            kernel: PathBuf::from("/k"),
             initrd: None,
             initrd_secrets_script: None,
             microcode: vec![],
@@ -312,6 +382,186 @@ mod tests {
             boot_tries: None,
         }
     }
+
+    pub fn check_safe_path_invariants(path: &str) {
+        if is_safe_esp_rel_path(path) {
+            assert!(!path.is_empty());
+            assert!(!path.starts_with('/'));
+            assert!(!path.starts_with('\\'));
+            assert!(!path.bytes().any(|b| b == 0 || b == b':'));
+            assert!(
+                !path
+                    .split(['/', '\\'])
+                    .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+            );
+        }
+    }
+
+    pub fn check_select_kept_invariants(
+        gens: &[GenerationSpec],
+        limit: Option<usize>,
+        booted: Option<u64>,
+    ) {
+        let kept = select_kept_generations(gens, limit, booted);
+        let kept_ids: BTreeSet<u64> = kept.iter().map(|g| g.id).collect();
+        for g in gens {
+            if g.is_current {
+                assert!(kept_ids.contains(&g.id), "current generation was pruned");
+            }
+            if Some(g.id) == booted {
+                assert!(kept_ids.contains(&g.id), "booted generation was pruned");
+            }
+        }
+        assert!(kept.len() <= gens.len());
+    }
+
+    pub fn check_gc_plan_invariants(
+        previous_managed: &BTreeSet<String>,
+        active_managed: &BTreeSet<String>,
+        foreign_files: &BTreeSet<String>,
+        disk_files: &BTreeSet<String>,
+    ) {
+        let active_stems: BTreeSet<(String, String)> = active_managed
+            .iter()
+            .filter(|r| is_safe_esp_rel_path(r))
+            .filter_map(|r| split_efi_parent_and_stem(r))
+            .collect();
+
+        let removals = plan_gc_removals(previous_managed, active_managed, disk_files);
+        for rem in &removals {
+            assert!(
+                is_safe_esp_rel_path(rem),
+                "unsafe path scheduled for GC: {rem}"
+            );
+            assert!(
+                !active_managed.contains(rem),
+                "active path scheduled for GC: {rem}"
+            );
+            if let Some(pair) = split_efi_parent_and_stem(rem) {
+                assert!(
+                    !active_stems.contains(&pair),
+                    "active stem scheduled for GC: {rem}"
+                );
+            }
+            assert!(
+                !foreign_files.contains(rem),
+                "foreign ESP file scheduled for GC: {rem}"
+            );
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::verify_helpers::*;
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn safe_esp_rel_path_rejects_traversal_and_absolute() {
+        const ALPHABET: [u8; 7] = *b"a./\\:\0-";
+        let len: usize = kani::any();
+        kani::assume(len <= 6);
+        let mut buf = [0u8; 6];
+        let mut i = 0;
+        while i < len {
+            let idx: usize = kani::any();
+            buf[i] = ALPHABET[idx % ALPHABET.len()];
+            i += 1;
+        }
+        let s = std::str::from_utf8(&buf[..len]).unwrap();
+        check_safe_path_invariants(s);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn parse_boot_counter_stem_is_panic_free_on_bounded_ascii() {
+        const ALPHABET: [u8; 8] = *b"a01+-.ef";
+        let len: usize = kani::any();
+        kani::assume(len <= 8);
+        let mut buf = [0u8; 8];
+        let mut i = 0;
+        while i < len {
+            let idx: usize = kani::any();
+            buf[i] = ALPHABET[idx % ALPHABET.len()];
+            i += 1;
+        }
+        let name = std::str::from_utf8(&buf[..len]).unwrap();
+        if let Some(stem) = parse_boot_counter_stem(name) {
+            assert!(!stem.is_empty());
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn select_kept_generations_preserves_current_and_booted() {
+        let id0: u64 = kani::any();
+        let id1: u64 = kani::any();
+        let id2: u64 = kani::any();
+        kani::assume(id0 <= 10 && id1 <= 10 && id2 <= 10);
+        let cur0: bool = kani::any();
+        let cur1: bool = kani::any();
+        let cur2: bool = kani::any();
+        let limit_val: usize = kani::any();
+        kani::assume(limit_val <= 4);
+        let booted_present: bool = kani::any();
+        let booted_id: u64 = kani::any();
+        kani::assume(booted_id <= 10);
+
+        let gens = [
+            make_gen(id0, cur0),
+            make_gen(id1, cur1),
+            make_gen(id2, cur2),
+        ];
+        let limit = (limit_val > 0).then_some(limit_val);
+        let booted = booted_present.then_some(booted_id);
+        check_select_kept_invariants(&gens, limit, booted);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn gc_plan_never_deletes_active_foreign_or_traversal_paths() {
+        let keep_g1: bool = kani::any();
+        let keep_g2: bool = kani::any();
+        let include_traversal: bool = kani::any();
+
+        let mut prev = BTreeSet::new();
+        prev.insert("a/g1+3.efi".to_string());
+        prev.insert("a/g2+3.efi".to_string());
+        if include_traversal {
+            prev.insert("../x".to_string());
+            prev.insert("/y".to_string());
+        }
+
+        let mut active = BTreeSet::new();
+        if keep_g1 {
+            active.insert("a/g1+2-1.efi".to_string());
+        }
+        if keep_g2 {
+            active.insert("a/g2.efi".to_string());
+        }
+
+        let mut foreign = BTreeSet::new();
+        foreign.insert("a/for.efi".to_string());
+        foreign.insert("b/win.efi".to_string());
+
+        let mut disk = foreign.clone();
+        disk.insert("a/g1+2-1.efi".to_string());
+        disk.insert("a/g2.efi".to_string());
+        if include_traversal {
+            disk.insert("../x".to_string());
+            disk.insert("/y".to_string());
+        }
+
+        check_gc_plan_invariants(&prev, &active, &foreign, &disk);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_helpers::*;
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -326,6 +576,40 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn safe_esp_rel_path_rejects_traversal_absolute_and_control_paths() {
+        for bad in [
+            "",
+            "/",
+            "\\",
+            "/etc/passwd",
+            "\\EFI\\BOOT\\BOOTX64.EFI",
+            "..",
+            "../outside",
+            "EFI/../outside",
+            "EFI\\..\\outside",
+            "EFI/./sprout.efi",
+            "EFI//Linux/a.efi",
+            "EFI/Linux/",
+            "C:/Windows/System32",
+            "EFI/Linux/a\0b.efi",
+        ] {
+            assert!(!is_safe_esp_rel_path(bad), "should reject {bad:?}");
+            check_safe_path_invariants(bad);
+        }
+
+        for good in [
+            "sprout.toml",
+            "loader/loader.conf",
+            "EFI/Linux/nixos-generation-42+3-1.efi",
+            "EFI/Linux/foo..bar.efi",
+            "EFI/sprout/sproutx64.efi",
+        ] {
+            assert!(is_safe_esp_rel_path(good), "should accept {good:?}");
+            check_safe_path_invariants(good);
+        }
     }
 
     #[test]
@@ -367,6 +651,59 @@ mod tests {
         let kept = select_kept_generations(&gens, Some(2), Some(2));
         let ids: Vec<u64> = kept.iter().map(|g| g.id).collect();
         assert_eq!(ids, vec![5, 4, 2]);
+        check_select_kept_invariants(&gens, Some(1), Some(1));
+        check_select_kept_invariants(&gens, Some(2), Some(2));
+        check_select_kept_invariants(&gens, None, Some(3));
+    }
+
+    #[test]
+    fn twin_gc_plan_never_deletes_active_foreign_or_traversal_paths() {
+        for keep_g1 in [false, true] {
+            for keep_g2 in [false, true] {
+                let prev: BTreeSet<String> = [
+                    "EFI/Linux/nixos-generation-1+3.efi".to_string(),
+                    "EFI/Linux/nixos-generation-2+3.efi".to_string(),
+                    "../etc/passwd".to_string(),
+                    "/etc/shadow".to_string(),
+                    "EFI\\..\\secret".to_string(),
+                ]
+                .into_iter()
+                .collect();
+
+                let mut active = BTreeSet::new();
+                if keep_g1 {
+                    active.insert("EFI/Linux/nixos-generation-1+2-1.efi".to_string());
+                }
+                if keep_g2 {
+                    active.insert("EFI/Linux/nixos-generation-2.efi".to_string());
+                }
+
+                let foreign: BTreeSet<String> = [
+                    "EFI/Linux/foreign.efi".to_string(),
+                    "EFI/Microsoft/Boot/bootmgfw.efi".to_string(),
+                ]
+                .into_iter()
+                .collect();
+
+                let mut disk = foreign.clone();
+                disk.insert("EFI/Linux/nixos-generation-1+2-1.efi".to_string());
+                disk.insert("EFI/Linux/nixos-generation-2.efi".to_string());
+                disk.insert("../etc/passwd".to_string());
+                disk.insert("/etc/shadow".to_string());
+
+                check_gc_plan_invariants(&prev, &active, &foreign, &disk);
+
+                let removals = plan_gc_removals(&prev, &active, &disk);
+                assert_eq!(
+                    removals.contains("EFI/Linux/nixos-generation-1+2-1.efi"),
+                    !keep_g1
+                );
+                assert_eq!(
+                    removals.contains("EFI/Linux/nixos-generation-2.efi"),
+                    !keep_g2
+                );
+            }
+        }
     }
 
     #[test]

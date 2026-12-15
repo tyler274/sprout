@@ -103,6 +103,38 @@ TPM2 PCR 4/5/7/11/12 stability across upgrades and fallback.
 See [docs/security/tpm2-pcr-policy.md](docs/security/tpm2-pcr-policy.md) for the TPM2 PCR policy
 compatibility guide.
 
+## Formal Verification (Kani) and Toolchain Hygiene
+
+Bounded Kani model-checking proofs (with matching host `#[cfg(test)]` twins) verify Sprout's
+highest-consequence pure invariants:
+
+- `edera-sprout-bls` (`crates/bls/src/verify.rs`): `+tries-done` boot-counter parsing/render
+  round-trip, monotone decrement and bounded auto-reboot termination, `resolve_default_flags`
+  never selecting an exhausted entry while a usable entry exists, and `compare_versions`
+  total-order axioms (reflexivity, antisymmetry, transitivity) and panic-freedom.
+- `edera-sprout-build` (`crates/build/src/lib.rs`): `.sbat` 512-byte alignment, zero-fill padding,
+  required `sbat,1,` header validation, and trailing newline enforcement.
+- `edera-sprout-nixos-tool` (`crates/nixos-tool/src/esp.rs`): ESP relative path traversal/absolute
+  rejection, boot-counter stem parsing, `configurationLimit` preservation of current and booted
+  generations, and GC planning never deleting active, foreign, or unsafe paths.
+
+Run Kani proofs locally (also executed as Tier 2 CI in `.github/workflows/ci-secureboot.yml`):
+
+```bash
+cargo kani -p edera-sprout-bls
+cargo kani -p edera-sprout-build
+cargo kani --manifest-path crates/nixos-tool/Cargo.toml
+```
+
+Toolchain and dependency notes:
+
+- `rust-toolchain.toml` is pinned to `1.99.1`. `crates/eficore/src/guard.rs` mirrors Rust 1.100's
+  `core::mem::DropGuard` (`new` / `dismiss`) so callers can migrate with a single import change
+  once `1.100.0` is available in both rustup and nixpkgs.
+- When refreshing lockfiles with `cargo update` on Cargo 1.99+, prefer applying a supply-chain
+  cooldown (for example, `min-publish-age` in your Cargo configuration or `--precise` pinning) to
+  avoid pulling freshly published compromised releases.
+
 ## Releasing
 
 Maintainers cut releases as described in [RELEASING.md](RELEASING.md).
