@@ -15,18 +15,19 @@ mod uki;
 #[cfg(any(kani, test))]
 mod verify;
 
-pub use loader_conf::{LoaderConf, LoaderTimeout, RebootOnError};
+pub use loader_conf::{ConsoleMode, LoaderConf, LoaderTimeout, RebootOnError};
 pub use pe::{
     MAX_SECTION_SIZE, PE_MACHINE_AARCH64, PE_MACHINE_X86_64, PeImage, PeSection, ReadAt, read_pe,
-    read_sections,
+    read_pe_with_limit, read_sections,
 };
 pub use sbat::{
     MAX_SBAT_BYTES, parse_sbat_entries, parse_sbat_policy, verify_pe_sbat,
     verify_sbat_against_policy,
 };
 pub use uki::{
-    MAX_PROFILES, OsRelease, ProfileInfo, UKI_SECTIONS, UkiProfile, profile_entry_id,
-    profile_id_suffix, profile_title, uki_profiles,
+    ADDON_SECTIONS, MAX_PROFILES, OsRelease, ProfileInfo, UKI_SECTIONS, UkiProfile,
+    combine_kernel_cmdlines, is_addon_file_name, profile_entry_id, profile_id_suffix,
+    profile_title, uki_addon_dir_name, uki_profiles,
 };
 
 /// Represents a parsed BLS entry.
@@ -1494,17 +1495,88 @@ mod tests {
 
     #[test]
     fn loader_conf_warns_about_unsupported_keys() {
-        let conf = LoaderConf::parse("editor no\nentry-token machine-id\nconsole-mode max\n");
-        assert_eq!(conf.warnings.len(), 3);
-        assert!(
-            conf.warnings
-                .iter()
-                .any(|warning| warning.contains("editor"))
-        );
+        let conf = LoaderConf::parse("entry-token machine-id\nfuture-unknown-key value\n");
+        assert_eq!(conf.warnings.len(), 2);
         assert!(
             conf.warnings
                 .iter()
                 .any(|warning| warning.contains("entry-token"))
+        );
+        assert!(
+            conf.warnings
+                .iter()
+                .any(|warning| warning.contains("future-unknown-key"))
+        );
+    }
+
+    #[test]
+    fn loader_conf_parses_console_mode_and_editor() {
+        for (value, expected) in [
+            ("0", ConsoleMode::Mode(0)),
+            ("2", ConsoleMode::Mode(2)),
+            ("auto", ConsoleMode::Auto),
+            ("max", ConsoleMode::Max),
+            ("keep", ConsoleMode::Keep),
+        ] {
+            let conf = LoaderConf::parse(&format!("console-mode {value}\n"));
+            assert_eq!(conf.console_mode, Some(expected), "{value}");
+            assert!(conf.warnings.is_empty(), "{value}: {:?}", conf.warnings);
+        }
+
+        let bad_cm = LoaderConf::parse("console-mode ultrawide\n");
+        assert_eq!(bad_cm.console_mode, None);
+        assert_eq!(bad_cm.warnings.len(), 1);
+        assert!(bad_cm.warnings[0].contains("console-mode"));
+
+        for (value, expected) in [
+            ("yes", true),
+            ("1", true),
+            ("true", true),
+            ("on", true),
+            ("no", false),
+            ("0", false),
+            ("false", false),
+            ("off", false),
+        ] {
+            let conf = LoaderConf::parse(&format!("editor {value}\n"));
+            assert_eq!(conf.editor, Some(expected), "{value}");
+            assert!(conf.warnings.is_empty(), "{value}: {:?}", conf.warnings);
+        }
+
+        let bad_ed = LoaderConf::parse("editor maybe\n");
+        assert_eq!(bad_ed.editor, None);
+        assert_eq!(bad_ed.warnings.len(), 1);
+        assert!(bad_ed.warnings[0].contains("editor"));
+    }
+
+    #[test]
+    fn uki_addon_helpers_and_zfs_cmdlines() {
+        assert!(is_addon_file_name("zfs.addon.efi"));
+        assert!(is_addon_file_name("00-debug.ADDON.EFI"));
+        assert!(!is_addon_file_name(".hidden.addon.efi"));
+        assert!(!is_addon_file_name("auto-gen.addon.efi"));
+        assert!(!is_addon_file_name(".addon.efi"));
+        assert!(!is_addon_file_name("plain.efi"));
+
+        assert_eq!(
+            uki_addon_dir_name("moss-cyrene+3-1.efi").as_deref(),
+            Some("moss-cyrene.efi.extra.d")
+        );
+        assert_eq!(
+            uki_addon_dir_name("nixos-generation-42.efi").as_deref(),
+            Some("nixos-generation-42.efi.extra.d")
+        );
+        assert_eq!(uki_addon_dir_name("auto-windows.efi"), None);
+
+        let combined = combine_kernel_cmdlines(&[
+            "root=ZFS=rpool/ROOT/cyrene\0\0",
+            "  ",
+            "zfs=rpool/ROOT/cyrene rd.systemd.show_status=auto\n",
+            "console=ttyS0",
+        ]);
+        assert_eq!(
+            combined,
+            "root=ZFS=rpool/ROOT/cyrene zfs=rpool/ROOT/cyrene rd.systemd.show_status=auto console=ttyS0"
         );
     }
 

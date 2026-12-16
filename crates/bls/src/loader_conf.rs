@@ -30,6 +30,44 @@ impl LoaderTimeout {
     }
 }
 
+/// Parses a systemd-boot boolean value (`1`/`yes`/`y`/`true`/`t`/`on` or `0`/`no`/`n`/`false`/`f`/`off`),
+/// case-sensitively as in systemd-boot.
+fn parse_loader_bool(value: &str) -> Option<bool> {
+    match value {
+        "1" | "yes" | "y" | "true" | "t" | "on" => Some(true),
+        "0" | "no" | "n" | "false" | "f" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Text console mode selected by the `console-mode` setting in `loader.conf`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleMode {
+    /// Specific UEFI text mode index (`0`, `1`, `2`, ...).
+    Mode(usize),
+    /// Let the bootloader keep/choose a suitable mode automatically (`auto`).
+    Auto,
+    /// Pick the UEFI text mode with the largest columns * rows (`max`).
+    Max,
+    /// Preserve whatever mode the firmware initialized (`keep`).
+    Keep,
+}
+
+impl ConsoleMode {
+    /// Parses a `console-mode` value (`auto`, `max`, `keep`, or a decimal mode index).
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "max" => Some(Self::Max),
+            "keep" => Some(Self::Keep),
+            _ if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
+                value.parse().ok().map(Self::Mode)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// What to do when the selected entry fails to start, from the `reboot-on-error` setting.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum RebootOnError {
@@ -49,9 +87,7 @@ impl RebootOnError {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "auto" => Some(Self::Auto),
-            "1" | "yes" | "y" | "true" | "t" | "on" => Some(Self::Yes),
-            "0" | "no" | "n" | "false" | "f" | "off" => Some(Self::No),
-            _ => None,
+            _ => parse_loader_bool(value).map(|b| if b { Self::Yes } else { Self::No }),
         }
     }
 
@@ -80,6 +116,10 @@ pub struct LoaderConf {
     pub timeout: Option<LoaderTimeout>,
     /// What to do when the selected entry fails to start.
     pub reboot_on_error: RebootOnError,
+    /// Text console resolution mode (`0..=N`, `auto`, `max`, `keep`).
+    pub console_mode: Option<ConsoleMode>,
+    /// Whether interactive kernel command-line editing is permitted in the menu.
+    pub editor: Option<bool>,
     /// Problems found while parsing, such as keys that are not supported.
     pub warnings: Vec<String>,
 }
@@ -133,6 +173,19 @@ impl LoaderConf {
                         "ignoring invalid loader.conf reboot-on-error '{}'",
                         value
                     )),
+                },
+                "console-mode" => match ConsoleMode::parse(value) {
+                    Some(console_mode) => conf.console_mode = Some(console_mode),
+                    None => conf.warnings.push(format!(
+                        "ignoring invalid loader.conf console-mode '{}'",
+                        value
+                    )),
+                },
+                "editor" => match parse_loader_bool(value) {
+                    Some(editor) => conf.editor = Some(editor),
+                    None => conf
+                        .warnings
+                        .push(format!("ignoring invalid loader.conf editor '{}'", value)),
                 },
                 "default" | "preferred" => conf
                     .warnings

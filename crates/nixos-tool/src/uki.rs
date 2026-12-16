@@ -46,14 +46,7 @@ pub fn prepare_unsigned_uki(gen_spec: &GenerationSpec, work_dir: &Path) -> Resul
         return Ok(gen_spec.kernel.clone());
     };
 
-    let os_release = if gen_spec.os_release.is_empty() {
-        format!(
-            "ID={}\nPRETTY_NAME=\"{} {}\"\nVERSION_ID={}\n",
-            gen_spec.sort_key, gen_spec.title, gen_spec.version, gen_spec.id
-        )
-    } else {
-        gen_spec.os_release.clone()
-    };
+    let os_release = format_generation_os_release(gen_spec);
 
     let tag = gen_spec.uki_filename();
     assemble_uki(
@@ -337,6 +330,48 @@ fn build_uki_with_objcopy(
     Ok(())
 }
 
+fn format_generation_os_release(gen_spec: &GenerationSpec) -> String {
+    let mut out = if gen_spec.os_release.is_empty() {
+        format!(
+            "ID={}\nPRETTY_NAME=\"{} {}\"\nVERSION_ID={}\n",
+            gen_spec.sort_key, gen_spec.title, gen_spec.version, gen_spec.id
+        )
+    } else {
+        let mut s = gen_spec.os_release.clone();
+        if !s.ends_with('\n') {
+            s.push('\n');
+        }
+        s
+    };
+
+    // Ensure IMAGE_ID sorts base NixOS generations before any specialisations sharing the same id.
+    let has_image_id = out.lines().any(|l| l.trim_start().starts_with("IMAGE_ID="));
+    if !has_image_id {
+        match &gen_spec.profile {
+            Some(p) if !p.is_empty() => {
+                out.push_str(&format!("IMAGE_ID={}-specialisation\n", gen_spec.sort_key));
+            }
+            _ => {
+                out.push_str(&format!("IMAGE_ID={}\n", gen_spec.sort_key));
+            }
+        }
+    }
+    let has_image_ver = out
+        .lines()
+        .any(|l| l.trim_start().starts_with("IMAGE_VERSION="));
+    if !has_image_ver {
+        match &gen_spec.profile {
+            Some(p) if !p.is_empty() => {
+                out.push_str(&format!("IMAGE_VERSION={}-{}\n", gen_spec.id, p));
+            }
+            _ => {
+                out.push_str(&format!("IMAGE_VERSION={}\n", gen_spec.id));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +381,37 @@ mod tests {
         let mut buf = vec![1u8, 2, 3];
         append_cpio_aligned(&mut buf, &[9, 8]);
         assert_eq!(buf, vec![1, 2, 3, 0, 9, 8]);
+    }
+
+    #[test]
+    fn os_release_distinguishes_base_generations_from_specialisations() {
+        let base = GenerationSpec {
+            id: 10,
+            profile: None,
+            title: "NixOS".into(),
+            version: "Generation 10".into(),
+            sort_key: "nixos".into(),
+            kernel: PathBuf::from("/k"),
+            initrd: None,
+            initrd_secrets_script: None,
+            microcode: vec![],
+            cmdline: "root=ZFS=rpool/ROOT/nixos zfs=rpool/ROOT/nixos".into(),
+            os_release: "ID=nixos\nVERSION_ID=25.05\n".into(),
+            uname: None,
+            uki_stub: None,
+            is_current: true,
+            boot_tries: None,
+        };
+        let spec = GenerationSpec {
+            profile: Some("rescue-zfs".into()),
+            is_current: false,
+            ..base.clone()
+        };
+        let base_rel = format_generation_os_release(&base);
+        let spec_rel = format_generation_os_release(&spec);
+        assert!(base_rel.contains("IMAGE_ID=nixos\n"));
+        assert!(spec_rel.contains("IMAGE_ID=nixos-specialisation\n"));
+        assert!(base_rel.contains("IMAGE_VERSION=10\n"));
+        assert!(spec_rel.contains("IMAGE_VERSION=10-rescue-zfs\n"));
     }
 }

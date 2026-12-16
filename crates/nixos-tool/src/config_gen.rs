@@ -40,7 +40,14 @@ fn resolve_default_entries(
     };
 
     let highest_id = kept_generations.iter().map(|g| g.id).max();
-    if manifest.tpm2.stable_pcr5 && current.profile.is_none() && Some(current.id) == highest_id {
+    let has_unstubbed_specialisation_on_highest = kept_generations
+        .iter()
+        .any(|g| Some(g.id) == highest_id && g.profile.is_some() && g.uki_stub.is_none());
+    if manifest.tpm2.stable_pcr5
+        && current.profile.is_none()
+        && Some(current.id) == highest_id
+        && !has_unstubbed_specialisation_on_highest
+    {
         return (
             Some("nixos-generation-*".to_string()),
             Some("nixos-generation-*.efi".to_string()),
@@ -210,12 +217,23 @@ pub fn render_sprout_toml(
     toml::to_string_pretty(&Value::Table(root)).context("unable to render sprout.toml")
 }
 
-/// Renders `\loader\loader.conf` matching the configured timeout, default entry, and
-/// `reboot-on-error` policy.
+/// Renders `\loader\loader.conf` matching the configured timeout, default entry,
+/// `reboot-on-error`, `console-mode`, and `editor` policy.
 pub fn render_loader_conf(manifest: &Manifest, kept_generations: &[&GenerationSpec]) -> String {
     let mut lines = Vec::new();
     if let Some(timeout) = manifest.timeout {
         lines.push(format!("timeout {}", timeout));
+    }
+    if let Some(console_mode) = manifest
+        .console_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        lines.push(format!("console-mode {}", console_mode));
+    }
+    if let Some(editor) = manifest.editor {
+        lines.push(format!("editor {}", if editor { "yes" } else { "no" }));
     }
     let (_, loader_default) = resolve_default_entries(manifest, kept_generations);
     if let Some(default_entry) = loader_default {
@@ -271,6 +289,8 @@ mod tests {
             auto_enroll_reboot: false,
             can_touch_efi_variables: true,
             timeout: Some(3),
+            console_mode: None,
+            editor: None,
             menu_style: Some("graphical".into()),
             bls_strict_mode: false,
             default_entry: None,
@@ -544,5 +564,29 @@ mod tests {
         assert!(
             render_loader_conf(&m_no_pcr5, &[&gen42]).contains("default nixos-generation-42.efi\n")
         );
+    }
+
+    #[test]
+    fn renders_loader_conf_console_mode_editor_and_specialisation_defaults() {
+        let mut gen10 = make_gen(10, true);
+        gen10.uki_stub = Some(PathBuf::from("/stub.efi"));
+        let mut gen10_spec = make_gen(10, false);
+        gen10_spec.profile = Some("zfs-debug".into());
+        gen10_spec.uki_stub = Some(PathBuf::from("/stub.efi"));
+
+        let mut manifest = base_manifest(vec![gen10.clone(), gen10_spec.clone()]);
+        manifest.console_mode = Some("max".into());
+        manifest.editor = Some(false);
+
+        let lc = render_loader_conf(&manifest, &[&gen10, &gen10_spec]);
+        assert!(lc.contains("console-mode max\n"));
+        assert!(lc.contains("editor no\n"));
+        assert!(lc.contains("default nixos-generation-*.efi\n"));
+
+        // When an unstubbed prebuilt specialisation shares the highest ID, pin exact base ID
+        // so the specialisation filename cannot out-sort `nixos-generation-*`.
+        gen10_spec.uki_stub = None;
+        let pinned = render_loader_conf(&manifest, &[&gen10, &gen10_spec]);
+        assert!(pinned.contains("default nixos-generation-10.efi\n"));
     }
 }

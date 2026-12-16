@@ -41,6 +41,8 @@ let
       auto_enroll_reboot = cfg.autoEnrollKeys.autoReboot;
       can_touch_efi_variables = config.boot.loader.efi.canTouchEfiVariables;
       timeout = config.boot.loader.timeout;
+      console_mode = cfg.consoleMode;
+      editor = cfg.editor;
       menu_style = cfg.menuStyle;
       bls_strict_mode = cfg.blsStrictMode;
       default_entry = cfg.defaultEntry;
@@ -264,6 +266,8 @@ let
             "auto_enroll_reboot": static_cfg["auto_enroll_reboot"],
             "can_touch_efi_variables": static_cfg["can_touch_efi_variables"],
             "timeout": static_cfg["timeout"],
+            "console_mode": static_cfg["console_mode"],
+            "editor": static_cfg["editor"],
             "menu_style": static_cfg["menu_style"],
             "bls_strict_mode": static_cfg["bls_strict_mode"],
             "default_entry": static_cfg["default_entry"],
@@ -488,6 +492,24 @@ in
       );
       default = null;
       description = "Boot menu style written to `sprout.toml`.";
+    };
+
+    consoleMode = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        Optional `console-mode` directive written to `\loader\loader.conf`
+        (`"0"`, `"1"`, `"2"`, `"auto"`, `"max"`, or `"keep"`).
+      '';
+    };
+
+    editor = lib.mkOption {
+      type = lib.types.nullOr lib.types.bool;
+      default = null;
+      description = ''
+        Optional `editor` directive written to `\loader\loader.conf` (`true` -> `yes`,
+        `false` -> `no`). Sprout disables interactive boot-time command-line editing.
+      '';
     };
 
     blsStrictMode = lib.mkOption {

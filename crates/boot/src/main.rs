@@ -17,7 +17,7 @@ use alloc::{
 };
 use anyhow::{Context, Result, bail};
 use core::{ops::Deref, time::Duration};
-use edera_sprout_bls::{LoaderConf, LoaderTimeout, compare_versions};
+use edera_sprout_bls::{ConsoleMode, LoaderConf, LoaderTimeout, compare_versions};
 use edera_sprout_config::{DEFAULT_MENU_TIMEOUT_SECONDS, RootConfiguration};
 use eficore::{
     bootloader_interface::{BootloaderInterface, BootloaderInterfaceTimeout},
@@ -82,6 +82,37 @@ fn advisory<T: Default>(result: Result<T>) -> T {
         warn!("{:#}", error);
         T::default()
     })
+}
+
+/// Applies a `loader.conf` `console-mode` preference when supported by the firmware console.
+fn apply_console_mode(mode: ConsoleMode) {
+    let result = uefi::system::with_stdout(|output| match mode {
+        ConsoleMode::Auto | ConsoleMode::Keep => Ok(()),
+        ConsoleMode::Mode(index) => {
+            if let Some(target) = output.modes().find(|m| m.index() == index) {
+                output
+                    .set_mode(target)
+                    .context("unable to set requested console mode")
+            } else {
+                bail!("console mode {} is not available", index)
+            }
+        }
+        ConsoleMode::Max => {
+            if let Some(best) = output
+                .modes()
+                .max_by_key(|m| m.columns().saturating_mul(m.rows()))
+            {
+                output
+                    .set_mode(best)
+                    .context("unable to set maximum console mode")
+            } else {
+                Ok(())
+            }
+        }
+    });
+    if let Err(error) = result {
+        warn!("ignoring loader.conf console-mode: {:#}", error);
+    }
 }
 
 /// Loads the loader.conf of the partition Sprout was loaded from.
@@ -380,6 +411,12 @@ fn run(reboot_on_error: &mut bool) -> Result<()> {
     let loader_conf = load_loader_conf(&context).context("unable to load loader.conf")?;
     for warning in &loader_conf.warnings {
         warn!("{}", warning);
+    }
+    if let Some(console_mode) = loader_conf.console_mode {
+        apply_console_mode(console_mode);
+    }
+    if loader_conf.editor == Some(true) {
+        info!("loader.conf editor=true is ignored: Sprout disables boot-time cmdline editing");
     }
 
     // Acquire the timeouts from the bootloader interface.

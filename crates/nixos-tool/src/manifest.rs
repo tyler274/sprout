@@ -268,6 +268,10 @@ pub struct Manifest {
     #[serde(default)]
     pub timeout: Option<u64>,
     #[serde(default)]
+    pub console_mode: Option<String>,
+    #[serde(default)]
+    pub editor: Option<bool>,
+    #[serde(default)]
     pub menu_style: Option<String>,
     #[serde(default)]
     pub bls_strict_mode: bool,

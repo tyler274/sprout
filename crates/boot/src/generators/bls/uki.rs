@@ -5,7 +5,8 @@ use alloc::{
 };
 use anyhow::{Context, Result, anyhow, bail};
 use edera_sprout_bls::{
-    BlsEntry, PeImage, ProfileInfo, ReadAt, UKI_SECTIONS, read_pe, strip_extension, uki_profiles,
+    BlsEntry, MAX_SECTION_SIZE, PeImage, ProfileInfo, ReadAt, UKI_SECTIONS, read_pe_with_limit,
+    strip_extension, uki_profiles,
 };
 use log::warn;
 use uefi::{
@@ -37,7 +38,7 @@ pub struct UkiProfileEntry {
 }
 
 /// Reads a file at arbitrary offsets, so that a large image isn't loaded to read its headers.
-struct FileReader(RegularFile);
+pub(crate) struct FileReader(pub(crate) RegularFile);
 
 impl ReadAt for FileReader {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
@@ -57,6 +58,19 @@ impl ReadAt for FileReader {
         }
         Ok(())
     }
+}
+
+/// Reads selected PE sections at `path` on `filesystem` with an explicit section size limit.
+pub(crate) fn read_pe_at_path(
+    filesystem: Handle,
+    path: &str,
+    wanted: &[&str],
+    max_section_size: u64,
+) -> Result<PeImage> {
+    let mut fs = uefi::boot::open_protocol_exclusive::<SimpleFileSystem>(filesystem)
+        .context("unable to open PE filesystem")?;
+    let mut root = fs.open_volume().context("unable to open PE volume")?;
+    read_image_with_limit(&mut root, path, wanted, max_section_size)
 }
 
 /// Finds the `.efi` files in `directory` on `filesystem` and reads their sections.
@@ -102,7 +116,7 @@ pub fn scan(filesystem: Handle, directory: &str, strict: bool) -> Result<Vec<Uki
     let mut found = Vec::new();
     for file_name in names {
         let path = format!("{}\\{}", directory, file_name);
-        match read_image(&mut root, &path) {
+        match read_image_with_limit(&mut root, &path, &UKI_SECTIONS, MAX_SECTION_SIZE) {
             Ok(image) => found.push(UkiFile {
                 file_name,
                 machine: image.machine,
@@ -123,8 +137,13 @@ pub fn scan(filesystem: Handle, directory: &str, strict: bool) -> Result<Vec<Uki
     Ok(found)
 }
 
-/// Reads the sections of the PE image at `path`.
-fn read_image(root: &mut uefi::proto::media::file::Directory, path: &str) -> Result<PeImage> {
+/// Reads selected sections of the PE image at `path` on an already-open directory.
+pub(crate) fn read_image_with_limit(
+    root: &mut uefi::proto::media::file::Directory,
+    path: &str,
+    wanted: &[&str],
+    max_section_size: u64,
+) -> Result<PeImage> {
     let name = CString16::try_from(path).context("invalid path")?;
     let handle = root
         .open(&name, FileMode::Read, FileAttribute::empty())
@@ -132,5 +151,5 @@ fn read_image(root: &mut uefi::proto::media::file::Directory, path: &str) -> Res
     let Some(file) = handle.into_regular_file() else {
         bail!("not a regular file");
     };
-    read_pe(&mut FileReader(file), &UKI_SECTIONS)
+    read_pe_with_limit(&mut FileReader(file), wanted, max_section_size)
 }

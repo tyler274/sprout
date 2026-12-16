@@ -96,6 +96,16 @@ pub fn read_sections<R: ReadAt>(
 /// A wanted section that is larger than [MAX_SECTION_SIZE] is listed without its contents.
 /// An image that isn't a valid PE file is an error.
 pub fn read_pe<R: ReadAt>(reader: &mut R, wanted: &[&str]) -> Result<PeImage> {
+    read_pe_with_limit(reader, wanted, MAX_SECTION_SIZE)
+}
+
+/// Like [read_pe], allowing callers that explicitly bound large payload sections (such as verified
+/// addon `.initrd` payloads) to specify `max_section_size`.
+pub fn read_pe_with_limit<R: ReadAt>(
+    reader: &mut R,
+    wanted: &[&str],
+    max_section_size: u64,
+) -> Result<PeImage> {
     // The DOS header starts with "MZ" and holds the offset of the PE header at 0x3c.
     let mut dos = [0u8; 0x40];
     reader.read_at(0, &mut dos)?;
@@ -149,7 +159,7 @@ pub fn read_pe<R: ReadAt>(reader: &mut R, wanted: &[&str]) -> Result<PeImage> {
         // A virtual size of zero makes the section empty, which is how a profile removes a section
         // of the base image.
         let size = virtual_size.min(raw_size);
-        if size > MAX_SECTION_SIZE {
+        if size > max_section_size {
             sections.push(PeSection {
                 name: name.to_string(),
                 data: None,

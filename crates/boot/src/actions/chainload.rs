@@ -1,11 +1,16 @@
 use crate::context::SproutContext;
-use crate::generators::bls::BLS_INITRD_SLOTS;
+use crate::generators::bls::uki::read_pe_at_path;
+use crate::generators::bls::{BLS_INITRD_SLOTS, PE_MACHINE};
 use crate::phases::before_handoff;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use anyhow::{Context, Result, bail};
+use edera_sprout_bls::{
+    MAX_SECTION_SIZE, combine_kernel_cmdlines, is_addon_file_name, uki_addon_dir_name,
+};
 use edera_sprout_config::actions::chainload::ChainloadConfiguration;
 use edera_sprout_parsing::{append_initrd, combine_options, empty_is_none};
 use eficore::bootloader_interface::BootloaderInterface;
@@ -18,9 +23,11 @@ use eficore::media_loader::constants::linux::LINUX_EFI_INITRD_MEDIA_GUID;
 use eficore::path::ResolvedPath;
 use eficore::platform::tpm::PlatformTpm;
 use eficore::secure::SecureBoot;
-use log::warn;
-use uefi::CString16;
+use log::{info, warn};
 use uefi::proto::loaded_image::LoadedImage;
+use uefi::proto::media::file::{File, FileAttribute, FileInfo, FileMode, FileType};
+use uefi::proto::media::fs::SimpleFileSystem;
+use uefi::{CString16, Handle, Status};
 
 /// Read the initrd at the stamped `path` relative to the sprout image.
 /// Provides [None] if the path refers to the root of a filesystem rather than a file.
@@ -87,6 +94,202 @@ fn install_devicetree(context: &Rc<SproutContext>, path: &str) -> Result<Option<
     Ok(Some(devicetree))
 }
 
+/// Maximum `.initrd` section size accepted from a verified `.addon.efi` image.
+const MAX_ADDON_INITRD_SIZE: u64 = 16 * 1024 * 1024;
+
+struct UkiRuntimeExtras {
+    /// Canonical `.cmdline` extracted from the UKI itself, if any.
+    uki_cmdline: Option<String>,
+    /// Combined `.cmdline` from all Authenticode-verified global & per-UKI `.addon.efi` images.
+    addon_cmdlines: Vec<String>,
+    /// Concatenated `.initrd` sections from verified `.addon.efi` images, if any.
+    addon_initrds: Vec<Vec<u8>>,
+}
+
+/// Lists sorted `.addon.efi` child filenames in `directory` on `filesystem`, returning empty when
+/// the directory does not exist.
+fn list_addon_files(filesystem: Handle, directory: &str) -> Result<Vec<String>> {
+    let mut fs = uefi::boot::open_protocol_exclusive::<SimpleFileSystem>(filesystem)
+        .context("unable to open addon filesystem")?;
+    let mut root = fs.open_volume().context("unable to open addon volume")?;
+    let dir_16 = CString16::try_from(directory).context("invalid addon directory path")?;
+    let handle = match root.open(&dir_16, FileMode::Read, FileAttribute::empty()) {
+        Ok(handle) => handle,
+        Err(error) if error.status() == Status::NOT_FOUND => return Ok(Vec::new()),
+        Err(error) => return Err(error).context("unable to open addon directory"),
+    };
+    let FileType::Dir(mut dir) = handle
+        .into_type()
+        .context("unable to inspect addon directory")?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    while let Some(info) = dir
+        .read_entry_boxed()
+        .context("unable to read addon directory entry")?
+    {
+        let info: &FileInfo = &info;
+        if info.attribute().contains(FileAttribute::DIRECTORY) {
+            continue;
+        }
+        let name = info.file_name().to_string();
+        if is_addon_file_name(&name) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn section_utf8_trimmed(data: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(data);
+    let trimmed = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Inspects a chainloaded PE image: if it carries UKI sections (`.osrel` or `.linux`), measures
+/// UKI metadata sections into PCR 11 (`PlatformTpm::PCR_KERNEL`), discovers global and per-UKI
+/// `.addon.efi` images, enforces Secure Boot + SBAT verification via `ImageLoader::load`, and
+/// extracts verified `.cmdline` and `.initrd` fragments.
+fn inspect_uki_and_addons(
+    sprout_image: Handle,
+    resolved: &ResolvedPath,
+) -> Result<Option<UkiRuntimeExtras>> {
+    let subpath = eficore::path::device_path_subpath(&resolved.full_path)
+        .context("unable to inspect chainload subpath")?;
+    let wanted = [".osrel", ".uname", ".cmdline", ".sbat", ".linux", ".initrd"];
+    let Ok(image) = read_pe_at_path(
+        resolved.filesystem_handle,
+        &subpath,
+        &wanted,
+        MAX_SECTION_SIZE,
+    ) else {
+        return Ok(None);
+    };
+
+    let has_uki_marker = image
+        .sections
+        .iter()
+        .any(|s| s.name == ".osrel" || s.name == ".linux");
+    if !has_uki_marker {
+        return Ok(None);
+    }
+
+    // Measure UKI identity metadata sections into PCR 11 in canonical order so TPM2 attestation
+    // covers the UKI metadata deterministically alongside UEFI PCR 4 PE/COFF measurement.
+    let mut pcr11_payload = Vec::new();
+    for name in [".osrel", ".uname", ".cmdline", ".sbat"] {
+        if let Some(data) = image
+            .sections
+            .iter()
+            .find(|s| s.name == name)
+            .and_then(|s| s.data.as_deref())
+        {
+            pcr11_payload.extend_from_slice(name.as_bytes());
+            pcr11_payload.push(0);
+            pcr11_payload.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            pcr11_payload.extend_from_slice(data);
+        }
+    }
+    if !pcr11_payload.is_empty() {
+        PlatformTpm::log_event(
+            PlatformTpm::PCR_KERNEL,
+            &pcr11_payload,
+            "sprout: uki metadata",
+        )
+        .context("unable to measure UKI metadata into PCR 11")?;
+    }
+
+    let uki_cmdline = image
+        .sections
+        .iter()
+        .find(|s| s.name == ".cmdline")
+        .and_then(|s| s.data.as_deref())
+        .and_then(section_utf8_trimmed);
+
+    // Discover global (\loader\addons\*.addon.efi) and per-UKI (<uki>.efi.extra.d\*.addon.efi)
+    // addons on the same filesystem.
+    let mut addon_dirs: Vec<String> = Vec::new();
+    addon_dirs.push("\\loader\\addons".to_string());
+    let normalized = subpath.trim_end_matches('\\');
+    let (parent_dir, file_name) = match normalized.rsplit_once('\\') {
+        Some((parent, name)) => (parent, name),
+        None => ("", normalized),
+    };
+    if let Some(extra_dir) = uki_addon_dir_name(file_name) {
+        let dir = if parent_dir.is_empty() {
+            format!("\\{}", extra_dir)
+        } else {
+            format!("{}\\{}", parent_dir, extra_dir)
+        };
+        addon_dirs.push(dir);
+    }
+
+    let mut addon_cmdlines = Vec::new();
+    let mut addon_initrds = Vec::new();
+
+    for dir in addon_dirs {
+        let files = list_addon_files(resolved.filesystem_handle, &dir)?;
+        for name in files {
+            let addon_path = format!("{}\\{}", dir, name);
+            let addon_pe = read_pe_at_path(
+                resolved.filesystem_handle,
+                &addon_path,
+                &[".cmdline", ".initrd"],
+                MAX_ADDON_INITRD_SIZE,
+            )
+            .with_context(|| format!("unable to read UKI addon {}", addon_path))?;
+            if addon_pe.machine != PE_MACHINE {
+                info!(
+                    "skipping UKI addon {} built for another architecture",
+                    addon_path
+                );
+                continue;
+            }
+
+            // Authenticate every UKI addon through UEFI LoadImage + SBAT policy (fail closed under
+            // enforcing Secure Boot) and unload immediately so only data sections are consumed.
+            let addon_resolved =
+                eficore::path::resolve_path(Some(&resolved.root_path), &addon_path)
+                    .with_context(|| format!("unable to resolve UKI addon {}", addon_path))?;
+            let addon_handle = ImageLoader::load(ImageLoadRequest::new(
+                sprout_image,
+                ImageSource::ResolvedPath(&addon_resolved),
+            ))
+            .with_context(|| format!("UKI addon {} failed verification", addon_path))?;
+            if let Err(err) = uefi::boot::unload_image(*addon_handle.handle()) {
+                warn!("unable to unload verified addon {}: {}", addon_path, err);
+            }
+
+            if let Some(cmd) = addon_pe
+                .sections
+                .iter()
+                .find(|s| s.name == ".cmdline")
+                .and_then(|s| s.data.as_deref())
+                .and_then(section_utf8_trimmed)
+            {
+                addon_cmdlines.push(cmd);
+            }
+            if let Some(initrd_bytes) = addon_pe
+                .sections
+                .iter()
+                .find(|s| s.name == ".initrd")
+                .and_then(|s| s.data.as_ref())
+                && !initrd_bytes.is_empty()
+            {
+                addon_initrds.push(initrd_bytes.clone());
+            }
+        }
+    }
+
+    Ok(Some(UkiRuntimeExtras {
+        uki_cmdline,
+        addon_cmdlines,
+        addon_initrds,
+    }))
+}
+
 /// Executes the chainload action using the specified `configuration` inside the provided `context`.
 pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfiguration) -> Result<()> {
     // The initrd can be provided as either a single initrd or a chain, but not both.
@@ -119,18 +322,60 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
     });
 
     // Stamp and combine the options to pass to the image.
-    let options_text = combine_options(context.stamp_iter(configuration.options.iter()));
+    let explicit_options = combine_options(context.stamp_iter(configuration.options.iter()));
 
-    // Measure non-empty load options into PCR 12 (kernel parameters) before handoff.
-    // The edera action passes empty options here because it measures xen options and
-    // dom0 cmdline separately into PCR 12.
-    if !options_text.is_empty() {
+    // Inspect UKI metadata/addons after ImageLoader::load verified the target image.
+    let uki_extras = inspect_uki_and_addons(sprout_image, &resolved)?;
+
+    // Measure and assemble final load options (preserving exact `sprout: chainload options` PCR 12
+    // digest when explicit options are configured, while passing UKI `.cmdline` + verified addons
+    // when booting Type #2 UKIs cleanly).
+    let mut final_options = String::new();
+    let addon_joined = if let Some(ref extras) = uki_extras
+        && !extras.addon_cmdlines.is_empty()
+    {
+        let refs: Vec<&str> = extras.addon_cmdlines.iter().map(String::as_str).collect();
+        combine_kernel_cmdlines(&refs)
+    } else {
+        String::new()
+    };
+
+    if !explicit_options.is_empty() {
         PlatformTpm::log_event(
             PlatformTpm::PCR_KERNEL_PARAMETERS,
-            options_text.as_bytes(),
+            explicit_options.as_bytes(),
             "sprout: chainload options",
         )
         .context("unable to measure chainload options into the TPM")?;
+        final_options.push_str(&explicit_options);
+        if !addon_joined.is_empty() {
+            PlatformTpm::log_event(
+                PlatformTpm::PCR_KERNEL_PARAMETERS,
+                addon_joined.as_bytes(),
+                "sprout: addon cmdline",
+            )
+            .context("unable to measure addon cmdline into the TPM")?;
+            final_options.push(' ');
+            final_options.push_str(&addon_joined);
+        }
+    } else if let Some(ref extras) = uki_extras {
+        let mut parts: Vec<&str> = Vec::new();
+        if let Some(ref cmd) = extras.uki_cmdline {
+            parts.push(cmd.as_str());
+        }
+        if !addon_joined.is_empty() {
+            parts.push(&addon_joined);
+        }
+        let uki_combined = combine_kernel_cmdlines(&parts);
+        if !uki_combined.is_empty() {
+            PlatformTpm::log_event(
+                PlatformTpm::PCR_KERNEL_PARAMETERS,
+                uki_combined.as_bytes(),
+                "sprout: uki cmdline",
+            )
+            .context("unable to measure UKI cmdline into the TPM")?;
+            final_options = uki_combined;
+        }
     }
 
     // Pass the load options to the image.
@@ -138,7 +383,7 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
     // The options are pinned and boxed to ensure that they are valid for the lifetime of this
     // function, which ensures the lifetime of the options for the image runtime.
     let options = Box::pin(
-        CString16::try_from(&options_text[..])
+        CString16::try_from(&final_options[..])
             .context("unable to convert chainloader options to CString16")?,
     );
 
@@ -202,6 +447,20 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
         match initrd.as_mut() {
             Some(initrd) => append_initrd(initrd, &content),
             None => initrd = Some(content),
+        }
+    }
+    if let Some(extras) = uki_extras {
+        for addon_initrd in extras.addon_initrds {
+            PlatformTpm::log_event(
+                PlatformTpm::PCR_INITRD,
+                &addon_initrd,
+                "sprout: addon initrd",
+            )
+            .context("unable to measure addon initrd into the TPM")?;
+            match initrd.as_mut() {
+                Some(existing) => append_initrd(existing, &addon_initrd),
+                None => initrd = Some(addon_initrd),
+            }
         }
     }
 

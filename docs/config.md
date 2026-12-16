@@ -525,6 +525,8 @@ measured into the TPM, since it changes how Sprout boots.
 | `preferred`       | Like `default`, but entries with no boot counter tries are skipped. |
 | `timeout`         | Seconds, `menu-hidden`, `menu-disabled` or `menu-force`.           |
 | `reboot-on-error` | `auto` (the default), `yes` or `no`.                               |
+| `console-mode`    | Console mode index (`0`, `1`, ...), `auto`, `max` or `keep`.       |
+| `editor`          | `yes` or `no` (Sprout ignores `yes` and keeps editing disabled).   |
 
 The id of an entry is its file name without the boot counter, like `fedora.conf` or `fedora.efi`. Patterns
 ignore case and can use `*`, `?` and `[a-z]`. With `@saved` the entry booted last is the default.

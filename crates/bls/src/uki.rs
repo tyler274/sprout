@@ -1,4 +1,4 @@
-use crate::{BlsEntry, PeSection};
+pub use crate::{BlsEntry, BootCounter, PeSection, is_reserved_entry_name, strip_extension};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -6,6 +6,9 @@ use alloc::vec::Vec;
 
 /// The PE sections of a unified kernel image that Sprout reads.
 pub const UKI_SECTIONS: [&str; 4] = [".osrel", ".cmdline", ".uname", ".profile"];
+
+/// The PE sections of a unified kernel image addon that Sprout reads.
+pub const ADDON_SECTIONS: [&str; 2] = [".cmdline", ".sbat"];
 
 /// The most profiles that are read from a unified kernel image.
 pub const MAX_PROFILES: usize = 256;
@@ -270,4 +273,47 @@ pub fn profile_entry_id(file_id: &str, suffix: Option<&str>) -> String {
         Some(suffix) => format!("{}@{}", file_id.to_lowercase(), suffix),
         None => file_id.to_lowercase(),
     }
+}
+
+/// Returns `true` when `file_name` is a non-hidden, non-reserved `.addon.efi` UKI addon filename.
+pub fn is_addon_file_name(file_name: &str) -> bool {
+    if file_name.is_empty() || file_name.starts_with('.') || is_reserved_entry_name(file_name) {
+        return false;
+    }
+    match strip_extension(file_name, ".addon.efi") {
+        Some((stem, _)) => !stem.is_empty(),
+        None => false,
+    }
+}
+
+/// Computes the per-UKI extra addon directory name (`<entry-id>.extra.d`) from a UKI filename,
+/// stripping any `+<tries>[-<done>]` boot counter so addons stay attached across boot counting.
+pub fn uki_addon_dir_name(uki_file_name: &str) -> Option<String> {
+    if uki_file_name.starts_with('.') || is_reserved_entry_name(uki_file_name) {
+        return None;
+    }
+    let (stem, _) = strip_extension(uki_file_name, ".efi")?;
+    let (id, _) = BootCounter::parse(stem);
+    if id.is_empty() {
+        return None;
+    }
+    Some(format!("{}.efi.extra.d", id))
+}
+
+/// Combines non-empty kernel command-line fragments (e.g. UKI `.cmdline` + verified `.addon.efi`
+/// `.cmdline`), trimming surrounding whitespace/NUL bytes and separating fragments by a single
+/// ASCII space while preserving parameter syntax such as `root=ZFS=rpool/root`.
+pub fn combine_kernel_cmdlines(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        let trimmed = part.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(trimmed);
+    }
+    out
 }

@@ -22,14 +22,14 @@ use uefi::{
     proto::media::fs::SimpleFileSystem,
 };
 
-mod uki;
-
 /// The PE machine type of the images that can boot on this machine.
 #[cfg(target_arch = "x86_64")]
-const PE_MACHINE: u16 = edera_sprout_bls::PE_MACHINE_X86_64;
+pub(crate) const PE_MACHINE: u16 = edera_sprout_bls::PE_MACHINE_X86_64;
 /// The PE machine type of the images that can boot on this machine.
 #[cfg(target_arch = "aarch64")]
-const PE_MACHINE: u16 = edera_sprout_bls::PE_MACHINE_AARCH64;
+pub(crate) const PE_MACHINE: u16 = edera_sprout_bls::PE_MACHINE_AARCH64;
+
+pub(crate) mod uki;
 
 /// The name of the architecture of this machine in BLS entries.
 #[cfg(target_arch = "x86_64")]
