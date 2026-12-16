@@ -886,4 +886,120 @@ mod tests {
         assert_eq!(entries, vec!["sprout.toml".to_string()]);
         let _ = fs::remove_dir_all(&esp);
     }
+
+    #[test]
+    fn multi_kernel_profile_gc_cleans_removed_profiles_and_preserves_active_and_foreign() {
+        let esp = temp_dir("profile-gc");
+        let linux_dir = esp.join("EFI/Linux");
+        let profiles_dir = esp.join("EFI/sprout/profiles");
+        fs::create_dir_all(&linux_dir).unwrap();
+        fs::create_dir_all(&profiles_dir).unwrap();
+
+        // Active files (including boot-counted renames on disk).
+        let active_gen = linux_dir.join("nixos-generation-42+2-1.efi");
+        let active_linux_bls = linux_dir.join("sprout-profile-linux+1-2.efi");
+        // Removed profiles: moss static EFI, rescue static EFI+initrd+dtb, and retired linux-alt BLS UKI.
+        let stale_moss = profiles_dir.join("sprout-profile-moss.efi");
+        let stale_rescue = profiles_dir.join("sprout-profile-rescue.efi");
+        let stale_rescue_initrd = profiles_dir.join("sprout-profile-rescue.initrd");
+        let stale_rescue_dtb = profiles_dir.join("sprout-profile-rescue.dtb");
+        let stale_linux_alt = linux_dir.join("sprout-profile-linux-alt+0-3.efi");
+        // Foreign files that must never be deleted.
+        let foreign_bls = linux_dir.join("foreign.efi");
+        let foreign_profile = profiles_dir.join("custom-foreign.efi");
+
+        for p in [
+            &active_gen,
+            &active_linux_bls,
+            &stale_moss,
+            &stale_rescue,
+            &stale_rescue_initrd,
+            &stale_rescue_dtb,
+            &stale_linux_alt,
+            &foreign_bls,
+            &foreign_profile,
+        ] {
+            fs::write(p, b"data").unwrap();
+        }
+
+        let prev: BTreeSet<String> = [
+            "EFI/Linux/nixos-generation-42+3.efi".to_string(),
+            "EFI/Linux/sprout-profile-linux+3.efi".to_string(),
+            "EFI/Linux/sprout-profile-linux-alt+3.efi".to_string(),
+            "EFI/sprout/profiles/sprout-profile-moss.efi".to_string(),
+            "EFI/sprout/profiles/sprout-profile-rescue.efi".to_string(),
+            "EFI/sprout/profiles/sprout-profile-rescue.initrd".to_string(),
+            "EFI/sprout/profiles/sprout-profile-rescue.dtb".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        let curr: BTreeSet<String> = [
+            "EFI/Linux/nixos-generation-42+2-1.efi".to_string(),
+            "EFI/Linux/sprout-profile-linux+3.efi".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        let removed = gc_stale_managed_files(&esp, &prev, &curr, false).unwrap();
+        let removed_set: BTreeSet<PathBuf> = removed.into_iter().collect();
+        assert_eq!(
+            removed_set,
+            [
+                stale_linux_alt.clone(),
+                stale_moss.clone(),
+                stale_rescue.clone(),
+                stale_rescue_initrd.clone(),
+                stale_rescue_dtb.clone(),
+            ]
+            .into_iter()
+            .collect()
+        );
+
+        assert!(active_gen.exists());
+        assert!(active_linux_bls.exists());
+        assert!(foreign_bls.exists());
+        assert!(foreign_profile.exists());
+        assert!(!stale_moss.exists());
+        assert!(!stale_rescue.exists());
+        assert!(!stale_rescue_initrd.exists());
+        assert!(!stale_rescue_dtb.exists());
+        assert!(!stale_linux_alt.exists());
+
+        let _ = fs::remove_dir_all(&esp);
+    }
+
+    #[test]
+    fn switching_profile_from_static_to_bls_uki_gcs_old_static_artifacts() {
+        let prev: BTreeSet<String> = [
+            "EFI/sprout/profiles/sprout-profile-linux.efi".to_string(),
+            "EFI/sprout/profiles/sprout-profile-linux.initrd".to_string(),
+            "EFI/sprout/profiles/sprout-profile-moss.efi".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let active: BTreeSet<String> = [
+            "EFI/Linux/sprout-profile-linux+3.efi".to_string(),
+            "EFI/sprout/profiles/sprout-profile-moss.efi".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let foreign: BTreeSet<String> = ["EFI/sprout/profiles/custom.efi".to_string()]
+            .into_iter()
+            .collect();
+        let mut disk: BTreeSet<String> = prev.union(&active).cloned().collect();
+        disk.extend(foreign.iter().cloned());
+
+        check_gc_plan_invariants(&prev, &active, &foreign, &disk);
+        let removals = plan_gc_removals(&prev, &active, &disk);
+        assert_eq!(
+            removals,
+            [
+                "EFI/sprout/profiles/sprout-profile-linux.efi".to_string(),
+                "EFI/sprout/profiles/sprout-profile-linux.initrd".to_string(),
+            ]
+            .into_iter()
+            .collect()
+        );
+    }
 }

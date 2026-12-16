@@ -1,4 +1,5 @@
 //! `sprout-nixos-tool`: declarative NixOS installer, UKI builder, and Secure Boot signer.
+#![forbid(unsafe_code)]
 
 mod config_gen;
 mod esp;
@@ -529,6 +530,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "invokes external openssl/sbsign/sbverify subprocesses unsupported by Miri"
+    )]
     fn idempotent_signing_boot_counting_and_safe_gc_with_ephemeral_pki() {
         if !cmd_exists("sbsign") || !cmd_exists("sbverify") || !cmd_exists("openssl") {
             return;
@@ -699,6 +704,245 @@ mod tests {
                 .is_file()
         );
         assert!(foreign.is_file());
+
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "invokes external openssl/sbsign/sbverify subprocesses unsupported by Miri"
+    )]
+    fn multi_kernel_linux_moss_rescue_install_default_and_profile_gc_e2e() {
+        if !cmd_exists("sbsign") || !cmd_exists("sbverify") || !cmd_exists("openssl") {
+            return;
+        }
+        let sample_efi = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/x86_64-unknown-uefi/debug/sprout-test-payload.efi");
+        if !sample_efi.is_file() {
+            return;
+        }
+
+        let work = temp_dir("multi-kernel");
+        let pki_dir = work.join("pki");
+        let db_dir = pki_dir.join("keys/db");
+        fs::create_dir_all(&db_dir).unwrap();
+
+        let status = Command::new("openssl")
+            .args([
+                "req",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                db_dir.join("db.key").to_str().unwrap(),
+                "-new",
+                "-x509",
+                "-sha256",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=Sprout Multi-Kernel Test db/",
+                "-out",
+                db_dir.join("db.pem").to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let initrd_blob = work.join("rescue.cpio");
+        let dtb_blob = work.join("board.dtb");
+        fs::write(&initrd_blob, b"dummy-initrd").unwrap();
+        fs::write(&dtb_blob, b"dummy-dtb").unwrap();
+
+        let esp_dir = work.join("esp");
+        fs::create_dir_all(esp_dir.join("EFI/sprout/profiles")).unwrap();
+        let foreign_profile = esp_dir.join("EFI/sprout/profiles/foreign.efi");
+        fs::write(&foreign_profile, b"foreign-profile").unwrap();
+
+        let gen10 = GenerationSpec {
+            id: 10,
+            profile: None,
+            title: "NixOS".into(),
+            version: "Generation 10".into(),
+            sort_key: "nixos".into(),
+            kernel: sample_efi.clone(),
+            initrd: None,
+            initrd_secrets_script: None,
+            microcode: vec![],
+            cmdline: String::new(),
+            os_release: String::new(),
+            uname: None,
+            uki_stub: None,
+            is_current: true,
+            boot_tries: Some(0),
+        };
+
+        let linux_bls = ExtraProfileSpec {
+            id: "linux".into(),
+            kind: ProfileKind::LinuxUki,
+            title: "Linux Mainline UKI".into(),
+            sort_key: Some("01-linux".into()),
+            efi_binary: Some(sample_efi.clone()),
+            kernel: None,
+            options: vec![],
+            initrd: None,
+            initrd_secrets_script: None,
+            microcode: vec![],
+            cmdline: String::new(),
+            os_release: String::new(),
+            uname: None,
+            uki_stub: None,
+            devicetree: None,
+            install_as_bls_uki: true,
+            boot_tries: Some(3),
+        };
+        let moss = ExtraProfileSpec {
+            id: "moss".into(),
+            kind: ProfileKind::Moss,
+            title: "Moss Kernel (x86_64)".into(),
+            sort_key: Some("02-moss".into()),
+            efi_binary: Some(sample_efi.clone()),
+            kernel: None,
+            options: vec!["console=ttyS0".into()],
+            initrd: None,
+            initrd_secrets_script: None,
+            microcode: vec![],
+            cmdline: String::new(),
+            os_release: String::new(),
+            uname: None,
+            uki_stub: None,
+            devicetree: None,
+            install_as_bls_uki: false,
+            boot_tries: None,
+        };
+        let rescue = ExtraProfileSpec {
+            id: "rescue".into(),
+            kind: ProfileKind::Rescue,
+            title: "NixOS Rescue / ZFS Rollback".into(),
+            sort_key: Some("zzz-rescue".into()),
+            efi_binary: Some(sample_efi.clone()),
+            kernel: None,
+            options: vec!["systemd.unit=rescue.target".into()],
+            initrd: Some(initrd_blob),
+            initrd_secrets_script: None,
+            microcode: vec![],
+            cmdline: String::new(),
+            os_release: String::new(),
+            uname: None,
+            uki_stub: None,
+            devicetree: Some(dtb_blob),
+            install_as_bls_uki: false,
+            boot_tries: None,
+        };
+
+        let manifest_path = work.join("manifest.json");
+        let manifest_v1 = Manifest {
+            arch: Arch::X86_64,
+            configuration_limit: Some(5),
+            auto_generate_keys: false,
+            auto_enroll_keys: false,
+            auto_enroll_reboot: false,
+            can_touch_efi_variables: false,
+            timeout: Some(3),
+            menu_style: Some("graphical".into()),
+            bls_strict_mode: false,
+            default_entry: Some("profile-moss".into()),
+            boot_counting: BootCountingConfig::default(),
+            tpm2: Tpm2Config::default(),
+            drivers: vec![],
+            generations: vec![gen10.clone()],
+            extra_profiles: vec![linux_bls.clone(), moss, rescue.clone()],
+            extra_sprout_settings: BTreeMap::new(),
+        };
+        fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&manifest_v1).unwrap(),
+        )
+        .unwrap();
+
+        let install_args = InstallArgs {
+            esp: esp_dir.clone(),
+            pki: pki_dir.clone(),
+            sprout_efi: sample_efi.clone(),
+            config: manifest_path.clone(),
+            current_generation: Some(10),
+            dry_run: false,
+            no_efibootmgr: true,
+        };
+
+        run_install(&install_args).unwrap();
+        assert!(esp_dir.join("EFI/Linux/nixos-generation-10.efi").is_file());
+        assert!(
+            esp_dir
+                .join("EFI/Linux/sprout-profile-linux+3.efi")
+                .is_file()
+        );
+        assert!(
+            esp_dir
+                .join("EFI/sprout/profiles/sprout-profile-moss.efi")
+                .is_file()
+        );
+        assert!(
+            esp_dir
+                .join("EFI/sprout/profiles/sprout-profile-rescue.efi")
+                .is_file()
+        );
+        assert!(
+            esp_dir
+                .join("EFI/sprout/profiles/sprout-profile-rescue.initrd")
+                .is_file()
+        );
+        assert!(
+            esp_dir
+                .join("EFI/sprout/profiles/sprout-profile-rescue.dtb")
+                .is_file()
+        );
+        let toml_v1 = fs::read_to_string(esp_dir.join("sprout.toml")).unwrap();
+        assert!(toml_v1.contains("default-entry = \"profile-moss\""));
+        assert!(toml_v1.contains("sort-key = \"02-moss\""));
+        assert!(toml_v1.contains("sort-key = \"zzz-rescue\""));
+        assert!(!toml_v1.contains("[entries.profile-linux]"));
+        run_verify(&esp_dir, &pki_dir).unwrap();
+
+        // Simulate boot-counter decrement on the BLS-UKI `linux` profile (`+3` -> `+2-1`),
+        // remove `moss`, and switch default to `profile-rescue`.
+        fs::rename(
+            esp_dir.join("EFI/Linux/sprout-profile-linux+3.efi"),
+            esp_dir.join("EFI/Linux/sprout-profile-linux+2-1.efi"),
+        )
+        .unwrap();
+        let manifest_v2 = Manifest {
+            default_entry: Some("profile-rescue".into()),
+            extra_profiles: vec![linux_bls, rescue],
+            ..manifest_v1
+        };
+        fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&manifest_v2).unwrap(),
+        )
+        .unwrap();
+
+        run_install(&install_args).unwrap();
+        assert!(
+            !esp_dir
+                .join("EFI/sprout/profiles/sprout-profile-moss.efi")
+                .exists()
+        );
+        assert!(
+            esp_dir
+                .join("EFI/Linux/sprout-profile-linux+2-1.efi")
+                .is_file()
+        );
+        assert!(
+            esp_dir
+                .join("EFI/sprout/profiles/sprout-profile-rescue.efi")
+                .is_file()
+        );
+        assert!(foreign_profile.is_file());
+        let toml_v2 = fs::read_to_string(esp_dir.join("sprout.toml")).unwrap();
+        assert!(toml_v2.contains("default-entry = \"profile-rescue\""));
+        run_verify(&esp_dir, &pki_dir).unwrap();
 
         let _ = fs::remove_dir_all(&work);
     }

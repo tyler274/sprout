@@ -1,5 +1,6 @@
 //! Sprout configuration descriptions.
 //! This crate provides all the configuration structures for Sprout.
+#![forbid(unsafe_code)]
 #![no_std]
 extern crate alloc;
 

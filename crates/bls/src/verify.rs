@@ -399,17 +399,27 @@ mod host_twins {
             }
         }
         // Exhaustive transitivity on all 1-char + key 2-char + 3-char edge strings.
-        let mut focus: Vec<String> = Vec::new();
-        focus.push(String::new());
-        for &c0 in &VERSION_ALPHABET {
-            focus.push(String::from(c0 as char));
-        }
-        for s in [
-            "00", "01", "10", "a0", "a1", "aa", "aA", "a~", "a-", "a.", "a^", "a!", "!a", "!~",
-            "!!", "~~", "1~", "1-", "1.", "1^", "1!", "a!a", "a!1", "1~a", "1~0",
-        ] {
-            focus.push(String::from(s));
-        }
+        // Under Miri, use a compact representative subset so CI completes in seconds.
+        #[cfg(miri)]
+        let focus: Vec<String> = ["", "~", "-", ".", "^", "!", "0", "1", "A", "a", "1~a", "01"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        #[cfg(not(miri))]
+        let focus: Vec<String> = {
+            let mut focus: Vec<String> = Vec::new();
+            focus.push(String::new());
+            for &c0 in &VERSION_ALPHABET {
+                focus.push(String::from(c0 as char));
+            }
+            for s in [
+                "00", "01", "10", "a0", "a1", "aa", "aA", "a~", "a-", "a.", "a^", "a!", "!a", "!~",
+                "!!", "~~", "1~", "1-", "1.", "1^", "1!", "a!a", "a!1", "1~a", "1~0",
+            ] {
+                focus.push(String::from(s));
+            }
+            focus
+        };
         for a in &focus {
             for b in &focus {
                 for c in &focus {

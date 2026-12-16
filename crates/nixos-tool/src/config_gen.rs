@@ -362,4 +362,187 @@ mod tests {
         assert!(loader_conf.contains("default nixos-generation-42.efi\n"));
         assert!(loader_conf.contains("reboot-on-error auto\n"));
     }
+
+    fn make_extra_profile(
+        id: &str,
+        kind: ProfileKind,
+        title: &str,
+        sort_key: Option<&str>,
+    ) -> ExtraProfileSpec {
+        ExtraProfileSpec {
+            id: id.into(),
+            kind,
+            title: title.into(),
+            sort_key: sort_key.map(str::to_string),
+            efi_binary: Some(PathBuf::from(format!("/boot/{id}.efi"))),
+            kernel: None,
+            options: vec![format!("{id}.arg=1")],
+            initrd: None,
+            initrd_secrets_script: None,
+            microcode: vec![],
+            cmdline: String::new(),
+            os_release: String::new(),
+            uname: None,
+            uki_stub: None,
+            devicetree: None,
+            install_as_bls_uki: false,
+            boot_tries: None,
+        }
+    }
+
+    #[test]
+    fn multi_kernel_linux_moss_rescue_ordering_and_bls_dedup() {
+        let gen42 = make_gen(42, true);
+        let mut manifest = base_manifest(vec![gen42.clone()]);
+
+        let mut linux_static = make_extra_profile(
+            "linux",
+            ProfileKind::LinuxUki,
+            "Linux Mainline",
+            Some("01-linux"),
+        );
+        linux_static.initrd = Some(PathBuf::from("/boot/linux.initrd"));
+        linux_static.devicetree = Some(PathBuf::from("/boot/board.dtb"));
+
+        let moss = make_extra_profile("moss", ProfileKind::Moss, "Moss Kernel", Some("02-moss"));
+
+        let mut rescue_uki = make_extra_profile(
+            "rescue",
+            ProfileKind::Rescue,
+            "NixOS Rescue / ZFS Rollback",
+            Some("zzz-rescue"),
+        );
+        rescue_uki.efi_binary = None;
+        rescue_uki.kernel = Some(PathBuf::from("/boot/bzImage"));
+        rescue_uki.initrd = Some(PathBuf::from("/boot/rescue.initrd"));
+        rescue_uki.uki_stub = Some(PathBuf::from("/boot/linuxx64.efi.stub"));
+
+        manifest.extra_profiles = vec![linux_static, moss, rescue_uki];
+
+        let rendered = render_sprout_toml(&manifest, &[&gen42]).unwrap();
+        let parsed: Value = toml::from_str(&rendered).unwrap();
+
+        assert_eq!(
+            parsed["entries"]["profile-linux"]["sort-key"].as_str(),
+            Some("01-linux")
+        );
+        assert_eq!(
+            parsed["entries"]["profile-moss"]["sort-key"].as_str(),
+            Some("02-moss")
+        );
+        assert_eq!(
+            parsed["entries"]["profile-rescue"]["sort-key"].as_str(),
+            Some("zzz-rescue")
+        );
+        // Non-UKI static linux profile gets linux-initrd + devicetree chainload keys.
+        assert_eq!(
+            parsed["actions"]["profile-linux"]["chainload"]["linux-initrd"].as_str(),
+            Some("\\EFI\\sprout\\profiles\\sprout-profile-linux.initrd")
+        );
+        assert_eq!(
+            parsed["actions"]["profile-linux"]["chainload"]["devicetree"].as_str(),
+            Some("\\EFI\\sprout\\profiles\\sprout-profile-linux.dtb")
+        );
+        // Assembled UKI rescue profile embeds its initrd inside the UKI, so no linux-initrd key.
+        assert!(
+            parsed["actions"]["profile-rescue"]["chainload"]
+                .get("linux-initrd")
+                .is_none()
+        );
+
+        // When linux is installed directly as a BLS Type #2 UKI, no duplicate static entry is emitted.
+        manifest.extra_profiles[0].install_as_bls_uki = true;
+        let rendered_bls = render_sprout_toml(&manifest, &[&gen42]).unwrap();
+        let parsed_bls: Value = toml::from_str(&rendered_bls).unwrap();
+        assert!(parsed_bls["entries"].get("profile-linux").is_none());
+        assert!(parsed_bls["actions"].get("profile-linux").is_none());
+        assert_eq!(
+            parsed_bls["entries"]["profile-moss"]["sort-key"].as_str(),
+            Some("02-moss")
+        );
+        assert_eq!(
+            parsed_bls["entries"]["profile-rescue"]["sort-key"].as_str(),
+            Some("zzz-rescue")
+        );
+    }
+
+    #[test]
+    fn multi_kernel_default_entry_overrides_and_empty_generations_handling() {
+        let gen42 = make_gen(42, true);
+        let gen42_old = make_gen(42, false);
+        let gen43 = make_gen(43, true);
+
+        let linux = make_extra_profile(
+            "linux",
+            ProfileKind::LinuxUki,
+            "Linux UKI",
+            Some("01-linux"),
+        );
+        let moss = make_extra_profile("moss", ProfileKind::Moss, "Moss Kernel", Some("02-moss"));
+        let rescue = make_extra_profile(
+            "rescue",
+            ProfileKind::Rescue,
+            "Rescue Shell",
+            Some("zzz-rescue"),
+        );
+
+        // Explicit default_entry targeting Moss stays invariant across NixOS upgrades.
+        let mut m_v1 = base_manifest(vec![gen42.clone()]);
+        m_v1.extra_profiles = vec![linux.clone(), moss.clone(), rescue.clone()];
+        m_v1.default_entry = Some("profile-moss".into());
+
+        let mut m_v2 = base_manifest(vec![gen42_old.clone(), gen43.clone()]);
+        m_v2.extra_profiles = vec![linux.clone(), moss.clone(), rescue.clone()];
+        m_v2.default_entry = Some("profile-moss".into());
+
+        let toml_v1 = render_sprout_toml(&m_v1, &[&gen42]).unwrap();
+        let toml_v2 = render_sprout_toml(&m_v2, &[&gen43, &gen42_old]).unwrap();
+        assert_eq!(toml_v1, toml_v2);
+        assert_eq!(
+            render_loader_conf(&m_v1, &[&gen42]),
+            render_loader_conf(&m_v2, &[&gen43, &gen42_old])
+        );
+
+        let parsed: Value = toml::from_str(&toml_v2).unwrap();
+        assert_eq!(
+            parsed["options"]["default-entry"].as_str(),
+            Some("profile-moss")
+        );
+        assert!(
+            render_loader_conf(&m_v2, &[&gen43, &gen42_old]).contains("default profile-moss\n")
+        );
+
+        // Empty generations with explicit rescue default works cleanly.
+        let mut m_empty_rescue = base_manifest(vec![]);
+        m_empty_rescue.extra_profiles = vec![linux.clone(), moss.clone(), rescue.clone()];
+        m_empty_rescue.default_entry = Some("profile-rescue".into());
+        let rescue_toml = render_sprout_toml(&m_empty_rescue, &[]).unwrap();
+        let rescue_parsed: Value = toml::from_str(&rescue_toml).unwrap();
+        assert_eq!(
+            rescue_parsed["options"]["default-entry"].as_str(),
+            Some("profile-rescue")
+        );
+        assert!(render_loader_conf(&m_empty_rescue, &[]).contains("default profile-rescue\n"));
+
+        // Empty generations with unset default omits default-entry cleanly.
+        m_empty_rescue.default_entry = None;
+        let unset_toml = render_sprout_toml(&m_empty_rescue, &[]).unwrap();
+        let unset_parsed: Value = toml::from_str(&unset_toml).unwrap();
+        assert!(unset_parsed["options"].get("default-entry").is_none());
+        assert!(!render_loader_conf(&m_empty_rescue, &[]).contains("default "));
+
+        // stable_pcr5 = false with generations + extra profiles pins the exact current generation.
+        let mut m_no_pcr5 = base_manifest(vec![gen42.clone()]);
+        m_no_pcr5.tpm2.stable_pcr5 = false;
+        m_no_pcr5.extra_profiles = vec![linux, moss, rescue];
+        let no_pcr5_toml = render_sprout_toml(&m_no_pcr5, &[&gen42]).unwrap();
+        let no_pcr5_parsed: Value = toml::from_str(&no_pcr5_toml).unwrap();
+        assert_eq!(
+            no_pcr5_parsed["options"]["default-entry"].as_str(),
+            Some("nixos-generation-42")
+        );
+        assert!(
+            render_loader_conf(&m_no_pcr5, &[&gen42]).contains("default nixos-generation-42.efi\n")
+        );
+    }
 }
