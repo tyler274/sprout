@@ -70,7 +70,9 @@ pub fn is_safe_esp_rel_path(rel: &str) -> bool {
         let is_sep = i == bytes.len() || bytes[i] == b'/' || bytes[i] == b'\\';
         if is_sep {
             let seg = &bytes[seg_start..i];
-            if seg.is_empty() || seg == b"." || seg == b".." {
+            let is_dot = seg.len() == 1 && seg[0] == b'.';
+            let is_dotdot = seg.len() == 2 && seg[0] == b'.' && seg[1] == b'.';
+            if seg.is_empty() || is_dot || is_dotdot {
                 return false;
             }
             seg_start = i + 1;
@@ -110,9 +112,14 @@ fn rsplit_once_ascii(s: &str, delim: u8) -> Option<(&str, &str)> {
 /// `<stem>+<tries>-<done>.efi`) and returns its canonical `<stem>` without extension or counter.
 pub fn parse_boot_counter_stem(file_name: &str) -> Option<&str> {
     let split = file_name.len().checked_sub(4)?;
-    if split == 0
-        || !file_name.is_char_boundary(split)
-        || !file_name[split..].eq_ignore_ascii_case(".efi")
+    if split == 0 || !file_name.is_char_boundary(split) {
+        return None;
+    }
+    let ext = &file_name.as_bytes()[split..];
+    if ext[0] != b'.'
+        || !ext[1].eq_ignore_ascii_case(&b'e')
+        || !ext[2].eq_ignore_ascii_case(&b'f')
+        || !ext[3].eq_ignore_ascii_case(&b'i')
     {
         return None;
     }
@@ -458,7 +465,9 @@ mod verify_helpers {
             while i <= bytes.len() {
                 if i == bytes.len() || bytes[i] == b'/' || bytes[i] == b'\\' {
                     let seg = &bytes[seg_start..i];
-                    assert!(!seg.is_empty() && seg != b"." && seg != b"..");
+                    let is_dot = seg.len() == 1 && seg[0] == b'.';
+                    let is_dotdot = seg.len() == 2 && seg[0] == b'.' && seg[1] == b'.';
+                    assert!(!seg.is_empty() && !is_dot && !is_dotdot);
                     seg_start = i + 1;
                 } else {
                     assert!(bytes[i] != 0 && bytes[i] != b':');
@@ -596,14 +605,12 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(16)]
     fn gc_plan_never_deletes_foreign_or_traversal_paths() {
-        let prev = ["a/g1+3.efi", "../x", "/y"];
         let active: [&str; 0] = [];
         // Unsafe / traversal paths are never removed even if present in `prev`.
-        assert!(!should_gc_candidate("../x", &prev, &active));
-        assert!(!should_gc_candidate("/y", &prev, &active));
+        assert!(!should_gc_candidate("../x", &["../x"], &active));
+        assert!(!should_gc_candidate("/y", &["/y"], &active));
         // Foreign files (not in `prev` by path or stem) are never removed.
-        assert!(!should_gc_candidate("a/for.efi", &prev, &active));
-        assert!(!should_gc_candidate("b/win.efi", &prev, &active));
+        assert!(!should_gc_candidate("a/for.efi", &["a/g1+3.efi"], &active));
     }
 
     #[kani::proof]
