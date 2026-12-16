@@ -8,3 +8,8 @@ struct SbatSection([u8; {size}]);
 #[used]
 #[unsafe(link_section = ".sbat")]
 static SBAT: SbatSection = SbatSection(*include_bytes!(concat!(env!("OUT_DIR"), "/sbat.out")));
+
+/// Returns the embedded `.sbat` section bytes for self-revocation checks.
+pub fn bytes() -> &'static [u8] {
+    &SBAT.0
+}

@@ -10,6 +10,7 @@ use core::{cmp::Ordering, str::FromStr};
 
 mod loader_conf;
 mod pe;
+pub mod sbat;
 mod uki;
 #[cfg(any(kani, test))]
 mod verify;
@@ -18,6 +19,10 @@ pub use loader_conf::{LoaderConf, LoaderTimeout, RebootOnError};
 pub use pe::{
     MAX_SECTION_SIZE, PE_MACHINE_AARCH64, PE_MACHINE_X86_64, PeImage, PeSection, ReadAt, read_pe,
     read_sections,
+};
+pub use sbat::{
+    MAX_SBAT_BYTES, parse_sbat_entries, parse_sbat_policy, verify_pe_sbat,
+    verify_sbat_against_policy,
 };
 pub use uki::{
     MAX_PROFILES, OsRelease, ProfileInfo, UKI_SECTIONS, UkiProfile, profile_entry_id,

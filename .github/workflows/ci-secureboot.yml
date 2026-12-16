@@ -121,6 +121,7 @@ jobs:
         ./hack/dev/secureboot/test.sh debug
         ./hack/dev/secureboot/test-nixos-tool.sh debug
         ./hack/dev/secureboot/test-beyond-lanzaboote.sh debug
+        ./hack/dev/secureboot/test-redteam.sh debug
 
   kani-verify:
     name: kani formal verification (tier 2)

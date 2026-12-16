@@ -103,6 +103,9 @@ pub fn read_pe<R: ReadAt>(reader: &mut R, wanted: &[&str]) -> Result<PeImage> {
         bail!("not a PE image: missing the MZ signature");
     }
     let pe_offset = u64::from(u32_at(&dos, 0x3c));
+    if pe_offset < 0x40 {
+        bail!("not a PE image: invalid PE header offset {}", pe_offset);
+    }
 
     // The PE header is the "PE\0\0" signature followed by the COFF header.
     let mut coff = [0u8; 24];
@@ -118,8 +121,15 @@ pub fn read_pe<R: ReadAt>(reader: &mut R, wanted: &[&str]) -> Result<PeImage> {
     }
 
     // The section table follows the optional header.
-    let mut table = vec![0u8; section_count * SECTION_ENTRY_SIZE];
-    reader.read_at(pe_offset + 24 + optional_header_size, &mut table)?;
+    let section_table_len = section_count
+        .checked_mul(SECTION_ENTRY_SIZE)
+        .ok_or_else(|| anyhow::anyhow!("PE section table size overflow"))?;
+    let section_table_offset = pe_offset
+        .checked_add(24)
+        .and_then(|offset| offset.checked_add(optional_header_size))
+        .ok_or_else(|| anyhow::anyhow!("PE section table offset overflow"))?;
+    let mut table = vec![0u8; section_table_len];
+    reader.read_at(section_table_offset, &mut table)?;
 
     let mut sections = Vec::new();
     for entry in table.as_chunks::<SECTION_ENTRY_SIZE>().0 {
@@ -147,7 +157,12 @@ pub fn read_pe<R: ReadAt>(reader: &mut R, wanted: &[&str]) -> Result<PeImage> {
             continue;
         }
 
-        let mut data = vec![0u8; size as usize];
+        if raw_offset.checked_add(size).is_none() {
+            bail!("PE section '{}' range overflow", name);
+        }
+        let size_len = usize::try_from(size)
+            .map_err(|_| anyhow::anyhow!("PE section '{}' exceeds addressable size", name))?;
+        let mut data = vec![0u8; size_len];
         reader.read_at(raw_offset, &mut data)?;
         sections.push(PeSection {
             name: name.to_string(),
@@ -156,4 +171,34 @@ pub fn read_pe<R: ReadAt>(reader: &mut R, wanted: &[&str]) -> Result<PeImage> {
     }
 
     Ok(PeImage { machine, sections })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pe_rejects_dos_header_overlap_offset() {
+        let mut dos = vec![0u8; 0x100];
+        dos[0..2].copy_from_slice(b"MZ");
+        dos[0x3c..0x40].copy_from_slice(&0x10u32.to_le_bytes());
+        assert!(read_pe(&mut dos.as_slice(), &[".sbat"]).is_err());
+    }
+
+    #[test]
+    fn pe_rejects_section_range_overflow() {
+        let mut img = vec![0u8; 0x200];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        img[0x80..0x84].copy_from_slice(b"PE\0\0");
+        img[0x84..0x86].copy_from_slice(&PE_MACHINE_X86_64.to_le_bytes());
+        img[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        img[0x94..0x96].copy_from_slice(&0u16.to_le_bytes());
+        let sec = 0x80 + 24;
+        img[sec..sec + 5].copy_from_slice(b".sbat");
+        img[sec + 8..sec + 12].copy_from_slice(&16u32.to_le_bytes());
+        img[sec + 16..sec + 20].copy_from_slice(&16u32.to_le_bytes());
+        img[sec + 20..sec + 24].copy_from_slice(&(u32::MAX - 4).to_le_bytes());
+        assert!(read_pe(&mut img.as_slice(), &[".sbat"]).is_err());
+    }
 }

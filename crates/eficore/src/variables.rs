@@ -56,6 +56,23 @@ impl VariableController {
         CString16::try_from(key).context("unable to convert variable name to CString16")
     }
 
+    /// Retrieve the raw byte value specified by the `key`.
+    /// Returns `None` if the variable does not exist.
+    pub fn get_bytes(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        let name = Self::name(key)?;
+
+        match uefi::runtime::get_variable_boxed(&name, &self.vendor) {
+            Ok((data, _)) => Ok(Some(data.to_vec())),
+            Err(error) => {
+                if error.status() == Status::NOT_FOUND {
+                    Ok(None)
+                } else {
+                    Err(error).with_context(|| format!("unable to get efi variable {}", key))
+                }
+            }
+        }
+    }
+
     /// Retrieve the cstr16 value specified by the `key`.
     /// Returns None if the value isn't set.
     /// If the value is not decodable, we will return None and log a warning.

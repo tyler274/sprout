@@ -2,6 +2,7 @@ use crate::loader::source::ImageSource;
 use crate::secure::SecureBoot;
 use crate::shim::hook::SecurityHook;
 use crate::shim::{ShimInput, ShimSupport};
+use alloc::format;
 use anyhow::{Context, Result, bail};
 use core::ffi::c_void;
 use core::ptr;
@@ -163,6 +164,20 @@ impl ImageLoader {
 
         let buffer = input.buffer().context("unable to get buffer from input")?;
         let file_path = input.file_path();
+
+        // When Secure Boot is enforcing and SbatLevel is populated, enforce SBAT revocation
+        // directly so custom-key (Shim-less) Secure Boot cannot load downgraded binaries.
+        if SecureBoot::mode()
+            .context("unable to determine secure boot mode")?
+            .is_enforcing()
+            && let Some(sbat_policy) =
+                ShimSupport::sbat_level().context("unable to read SbatLevel EFI variable")?
+        {
+            edera_sprout_bls::verify_pe_sbat(buffer, &sbat_policy).map_err(|err| {
+                anyhow::Error::from(uefi::Error::from(Status::SECURITY_VIOLATION))
+                    .context(format!("SBAT policy rejected image: {:#}", err))
+            })?;
+        }
 
         // If the security hook is required, install it right before loading the image.
         // Installing it here ensures that an error while preparing the image can't

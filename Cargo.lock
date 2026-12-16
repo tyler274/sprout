@@ -123,6 +123,7 @@ version = "0.0.31"
 dependencies = [
  "anyhow",
  "bitflags",
+ "edera-sprout-bls",
  "elymalloc-core",
  "log",
  "spin",

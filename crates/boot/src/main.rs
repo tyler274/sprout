@@ -173,6 +173,14 @@ fn run(reboot_on_error: &mut bool) -> Result<()> {
         }
     );
 
+    if secure_boot_mode.is_enforcing()
+        && let Some(sbat_policy) =
+            ShimSupport::sbat_level().context("unable to read SbatLevel EFI variable")?
+    {
+        edera_sprout_bls::verify_sbat_against_policy(sbat::bytes(), &sbat_policy)
+            .context("sprout binary failed SBAT revocation check")?;
+    }
+
     // Parse the options to the sprout executable.
     let options = SproutOptions::parse().context("unable to parse options")?;
 

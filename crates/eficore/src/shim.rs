@@ -232,6 +232,11 @@ impl ShimSupport {
             .unwrap_or(ShimVerificationOutput::VerifiedDataNotLoaded))
     }
 
+    /// Reads the raw `SbatLevel` EFI variable bytes under `SHIM_LOCK_GUID`, if present.
+    pub fn sbat_level() -> Result<Option<Vec<u8>>> {
+        Self::SHIM_LOCK_VARIABLES.get_bytes("SbatLevel")
+    }
+
     /// Set the ShimRetainProtocol variable to indicate that shim should retain the protocols
     /// for the full lifetime of boot services.
     pub fn retain() -> Result<()> {
