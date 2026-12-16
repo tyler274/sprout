@@ -57,6 +57,7 @@ jobs:
 
     - name: install qemu, ovmf, swtpm, and signing tools
       run: |
+        sudo rm -f /etc/apt/sources.list.d/*microsoft*
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
           dosfstools \
