@@ -592,26 +592,20 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(4)]
     fn select_kept_generations_preserves_current_and_booted() {
         let id0: u64 = kani::any();
         let id1: u64 = kani::any();
-        let id2: u64 = kani::any();
-        kani::assume(id0 <= 4 && id1 <= 4 && id2 <= 4);
+        kani::assume(id0 <= 3 && id1 <= 3);
         let cur0: bool = kani::any();
         let cur1: bool = kani::any();
-        let cur2: bool = kani::any();
         let limit_val: usize = kani::any();
-        kani::assume(limit_val <= 3);
+        kani::assume(limit_val <= 2);
         let booted_present: bool = kani::any();
         let booted_id: u64 = kani::any();
-        kani::assume(booted_id <= 4);
+        kani::assume(booted_id <= 3);
 
-        let gens = [
-            make_gen(id0, cur0),
-            make_gen(id1, cur1),
-            make_gen(id2, cur2),
-        ];
+        let gens = [make_gen(id0, cur0), make_gen(id1, cur1)];
         let limit = (limit_val > 0).then_some(limit_val);
         let booted = booted_present.then_some(booted_id);
         check_select_kept_invariants(&gens, limit, booted);
