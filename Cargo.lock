@@ -152,7 +152,7 @@ dependencies = [
 [[package]]
 name = "elymalloc-core"
 version = "3.7.2"
-source = "git+https://github.com/tyler274/ElyMalloc.git?branch=feat%2Ftyl-145-uefi-backend#1a374c7c094a6f6467836f3f61321a3ca5e72ce1"
+source = "git+https://github.com/tyler274/ElyMalloc.git?branch=main3#89b86f54051e3680de9cb59210477de1e683f028"
 dependencies = [
  "libc",
  "windows-sys",

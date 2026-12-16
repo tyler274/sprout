@@ -62,7 +62,7 @@ features = ["serde", "parse"]
 
 [workspace.dependencies.elymalloc-core]
 git = "https://github.com/tyler274/ElyMalloc.git"
-branch = "feat/tyl-145-uefi-backend"
+branch = "main3"
 default-features = false
 features = ["uefi"]
 
