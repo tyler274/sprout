@@ -16,6 +16,7 @@ const LOGO_RS_TEMPLATE: &str = include_str!("logo.template.rs");
 const LOGO_DOWNSCALE: usize = 2;
 
 /// Pad with zeros the given `data` to a multiple of `block_size`.
+#[cfg(any(kani, test))]
 fn block_pad(data: &mut Vec<u8>, block_size: usize) {
     let needed = data.len().div_ceil(block_size).max(1) * block_size;
 
@@ -24,43 +25,105 @@ fn block_pad(data: &mut Vec<u8>, block_size: usize) {
     }
 }
 
-/// Fallible SBAT CSV encoder parameterized by `block_size` (used by [`try_encode_sbat`] and
-/// bounded Kani proofs).
+#[inline]
+fn matches_version_needle(bytes: &[u8], i: usize) -> bool {
+    i + 9 <= bytes.len()
+        && bytes[i] == b'{'
+        && bytes[i + 1] == b'v'
+        && bytes[i + 2] == b'e'
+        && bytes[i + 3] == b'r'
+        && bytes[i + 4] == b's'
+        && bytes[i + 5] == b'i'
+        && bytes[i + 6] == b'o'
+        && bytes[i + 7] == b'n'
+        && bytes[i + 8] == b'}'
+}
+
+#[inline]
+fn starts_with_sbat_header(bytes: &[u8]) -> bool {
+    bytes.len() >= 7
+        && bytes[0] == b's'
+        && bytes[1] == b'b'
+        && bytes[2] == b'a'
+        && bytes[3] == b't'
+        && bytes[4] == b','
+        && bytes[5] == b'1'
+        && bytes[6] == b','
+}
+
+/// Allocation-free SBAT CSV encoder writing into caller-provided `out` and returning the padded
+/// byte length.
 ///
 /// Validates the required `sbat,1,` header record, substitutes `{version}`, guarantees a trailing
-/// newline before padding, and pads to a non-zero `block_size` multiple with NUL bytes.
-fn try_encode_sbat_with_block(
-    sbat_template: &str,
-    version: &str,
+/// newline before padding, and zero-pads to a non-zero `block_size` multiple.
+fn encode_sbat_into(
+    sbat_template: &[u8],
+    version: &[u8],
     block_size: usize,
-) -> Result<Vec<u8>, &'static str> {
-    const NEEDLE: &[u8] = b"{version}";
-    let bytes = sbat_template.as_bytes();
-    let version_bytes = version.as_bytes();
-    let mut encoded = Vec::with_capacity(bytes.len().max(block_size) + 1);
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    let mut pos = 0;
     let mut i = 0;
-    while i < bytes.len() {
-        if i + NEEDLE.len() <= bytes.len() && &bytes[i..i + NEEDLE.len()] == NEEDLE {
-            encoded.extend_from_slice(version_bytes);
-            i += NEEDLE.len();
+    while i < sbat_template.len() {
+        if matches_version_needle(sbat_template, i) {
+            if pos + version.len() > out.len() {
+                return Err("sbat output buffer too small");
+            }
+            let mut j = 0;
+            while j < version.len() {
+                out[pos] = version[j];
+                pos += 1;
+                j += 1;
+            }
+            i += 9;
         } else {
-            encoded.push(bytes[i]);
+            if pos >= out.len() {
+                return Err("sbat output buffer too small");
+            }
+            out[pos] = sbat_template[i];
+            pos += 1;
             i += 1;
         }
     }
-    if !encoded.starts_with(b"sbat,1,") {
+    if !starts_with_sbat_header(&out[..pos]) {
         return Err("sbat.csv must start with the sbat,1 header record");
     }
-    if !encoded.ends_with(b"\n") {
-        encoded.push(b'\n');
+    if out[pos - 1] != b'\n' {
+        if pos >= out.len() {
+            return Err("sbat output buffer too small");
+        }
+        out[pos] = b'\n';
+        pos += 1;
     }
-    block_pad(&mut encoded, block_size);
-    Ok(encoded)
+    let needed = pos.div_ceil(block_size).max(1) * block_size;
+    if needed > out.len() {
+        return Err("sbat output buffer too small");
+    }
+    let mut z = pos;
+    while z < needed {
+        out[z] = 0;
+        z += 1;
+    }
+    Ok(needed)
 }
 
 /// Fallible SBAT CSV encoder used by [`encode_sbat`].
 fn try_encode_sbat(sbat_template: &str, version: &str) -> Result<Vec<u8>, &'static str> {
-    try_encode_sbat_with_block(sbat_template, version, SBAT_BLOCK_SIZE)
+    let tmpl = sbat_template.as_bytes();
+    let ver = version.as_bytes();
+    // Upper bound on substituted length before newline + block padding.
+    let max_subst = tmpl
+        .len()
+        .saturating_add(tmpl.len().saturating_mul(ver.len()));
+    let cap = max_subst
+        .saturating_add(1)
+        .div_ceil(SBAT_BLOCK_SIZE)
+        .max(1)
+        .saturating_mul(SBAT_BLOCK_SIZE);
+    let mut buf = vec![0u8; cap];
+    let len = encode_sbat_into(tmpl, ver, SBAT_BLOCK_SIZE, &mut buf)?;
+    buf.truncate(len);
+    Ok(buf)
 }
 
 /// Formats and pads an SBAT CSV template with `version` to a 512-byte multiple,
@@ -261,9 +324,17 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(12)]
     fn try_encode_sbat_rejects_missing_header() {
-        const BAD: [&str; 6] = ["", "sbat", "sbat,2,x", "SBAT,1,x", " sbat,1,", "sprout,1"];
+        const BAD: [&[u8]; 6] = [
+            b"",
+            b"sbat",
+            b"sbat,2,x",
+            b"SBAT,1,x",
+            b" sbat,1,",
+            b"sprout,1",
+        ];
+        let mut buf = [0u8; 16];
         for template in BAD {
-            assert!(try_encode_sbat_with_block(template, "1", 16).is_err());
+            assert!(encode_sbat_into(template, b"1", 16, &mut buf).is_err());
         }
     }
 
@@ -271,18 +342,19 @@ mod kani_proofs {
     #[kani::unwind(20)]
     fn try_encode_sbat_enforces_newline_and_block_multiple() {
         const BLOCK: usize = 16;
-        const TEMPLATES: [&str; 4] = [
-            "sbat,1,a",
-            "sbat,1,a\n",
-            "sbat,1,{version}",
-            "sbat,1,{version}\n",
+        const TEMPLATES: [&[u8]; 4] = [
+            b"sbat,1,a",
+            b"sbat,1,a\n",
+            b"sbat,1,{version}",
+            b"sbat,1,{version}\n",
         ];
+        let mut buf = [0xAAu8; BLOCK];
         for template in TEMPLATES {
-            let encoded =
-                try_encode_sbat_with_block(template, "1", BLOCK).expect("valid sbat,1, header");
-            assert_eq!(encoded.len(), BLOCK);
-            assert!(encoded.starts_with(b"sbat,1,"));
-            assert_eq!(encoded[BLOCK - 1], 0);
+            let len =
+                encode_sbat_into(template, b"1", BLOCK, &mut buf).expect("valid sbat,1, header");
+            assert_eq!(len, BLOCK);
+            assert!(starts_with_sbat_header(&buf[..len]));
+            assert_eq!(buf[BLOCK - 1], 0);
         }
     }
 }
