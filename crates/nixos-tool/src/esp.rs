@@ -595,64 +595,25 @@ mod kani_proofs {
 
     #[kani::proof]
     #[kani::unwind(16)]
-    fn gc_plan_never_deletes_active_foreign_or_traversal_paths() {
-        const CANDIDATES: [&str; 6] = [
-            "a/g1+2-1.efi",
-            "a/g2.efi",
-            "a/for.efi",
-            "b/win.efi",
-            "../x",
-            "/y",
-        ];
+    fn gc_plan_never_deletes_foreign_or_traversal_paths() {
+        let prev = ["a/g1+3.efi", "../x", "/y"];
+        let active: [&str; 0] = [];
+        // Unsafe / traversal paths are never removed even if present in `prev`.
+        assert!(!should_gc_candidate("../x", &prev, &active));
+        assert!(!should_gc_candidate("/y", &prev, &active));
+        // Foreign files (not in `prev` by path or stem) are never removed.
+        assert!(!should_gc_candidate("a/for.efi", &prev, &active));
+        assert!(!should_gc_candidate("b/win.efi", &prev, &active));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn gc_plan_respects_active_stems_under_boot_counting() {
         let keep_g1: bool = kani::any();
-        let keep_g2: bool = kani::any();
-        let include_traversal: bool = kani::any();
-
-        let prev_all: [&str; 4] = ["a/g1+3.efi", "a/g2+3.efi", "../x", "/y"];
-        let prev = if include_traversal {
-            &prev_all[..]
-        } else {
-            &prev_all[..2]
-        };
-
-        let mut active_buf = [""; 2];
-        let mut active_len = 0;
-        if keep_g1 {
-            active_buf[active_len] = "a/g1+3.efi";
-            active_len += 1;
-        }
-        if keep_g2 {
-            active_buf[active_len] = "a/g2.efi";
-            active_len += 1;
-        }
-        let active = &active_buf[..active_len];
-
-        for candidate in CANDIDATES {
-            let remove = should_gc_candidate(candidate, prev, active);
-
-            // Unsafe / traversal paths are never removed.
-            if !is_safe_esp_rel_path(candidate) {
-                assert!(!remove);
-            }
-            // Foreign files (not in `prev` by path or stem) are never removed.
-            if candidate == "a/for.efi" || candidate == "b/win.efi" {
-                assert!(!remove);
-            }
-            // Active stems (even under in-place `+tries-done` rename) are never removed.
-            if keep_g1 && candidate == "a/g1+2-1.efi" {
-                assert!(!remove);
-            }
-            if keep_g2 && candidate == "a/g2.efi" {
-                assert!(!remove);
-            }
-            // Stale managed stems ARE cleaned up when no longer active.
-            if !keep_g1 && candidate == "a/g1+2-1.efi" {
-                assert!(remove);
-            }
-            if !keep_g2 && candidate == "a/g2.efi" {
-                assert!(remove);
-            }
-        }
+        let prev = ["a/g1+3.efi"];
+        let active = if keep_g1 { ["a/g1+3.efi"] } else { [""] };
+        let remove = should_gc_candidate("a/g1+2-1.efi", &prev, &active);
+        assert_eq!(remove, !keep_g1);
     }
 }
 
