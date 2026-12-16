@@ -24,29 +24,6 @@ fn block_pad(data: &mut Vec<u8>, block_size: usize) {
     }
 }
 
-/// Substitutes all occurrences of `"{version}"` in `template` with `version` using a simple
-/// byte scan (avoiding `TwoWaySearcher` symbolic-execution blowup under Kani).
-fn replace_version_placeholder(template: &str, version: &str) -> String {
-    const NEEDLE: &[u8] = b"{version}";
-    let bytes = template.as_bytes();
-    let mut out = String::with_capacity(template.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + NEEDLE.len() <= bytes.len() && &bytes[i..i + NEEDLE.len()] == NEEDLE {
-            out.push_str(version);
-            i += NEEDLE.len();
-        } else {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && !template.is_char_boundary(i) {
-                i += 1;
-            }
-            out.push_str(&template[start..i]);
-        }
-    }
-    out
-}
-
 /// Fallible SBAT CSV encoder parameterized by `block_size` (used by [`try_encode_sbat`] and
 /// bounded Kani proofs).
 ///
@@ -57,14 +34,26 @@ fn try_encode_sbat_with_block(
     version: &str,
     block_size: usize,
 ) -> Result<Vec<u8>, &'static str> {
-    let mut sbat = replace_version_placeholder(sbat_template, version);
-    if !sbat.starts_with("sbat,1,") {
+    const NEEDLE: &[u8] = b"{version}";
+    let bytes = sbat_template.as_bytes();
+    let version_bytes = version.as_bytes();
+    let mut encoded = Vec::with_capacity(bytes.len().max(block_size) + 1);
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + NEEDLE.len() <= bytes.len() && &bytes[i..i + NEEDLE.len()] == NEEDLE {
+            encoded.extend_from_slice(version_bytes);
+            i += NEEDLE.len();
+        } else {
+            encoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    if !encoded.starts_with(b"sbat,1,") {
         return Err("sbat.csv must start with the sbat,1 header record");
     }
-    if !sbat.ends_with('\n') {
-        sbat.push('\n');
+    if !encoded.ends_with(b"\n") {
+        encoded.push(b'\n');
     }
-    let mut encoded = sbat.into_bytes();
     block_pad(&mut encoded, block_size);
     Ok(encoded)
 }
@@ -270,18 +259,18 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(16)]
+    #[kani::unwind(12)]
     fn try_encode_sbat_rejects_missing_header() {
         const BAD: [&str; 6] = ["", "sbat", "sbat,2,x", "SBAT,1,x", " sbat,1,", "sprout,1"];
         for template in BAD {
-            assert!(try_encode_sbat_with_block(template, "1", 32).is_err());
+            assert!(try_encode_sbat_with_block(template, "1", 16).is_err());
         }
     }
 
     #[kani::proof]
-    #[kani::unwind(40)]
+    #[kani::unwind(20)]
     fn try_encode_sbat_enforces_newline_and_block_multiple() {
-        const BLOCK: usize = 32;
+        const BLOCK: usize = 16;
         const TEMPLATES: [&str; 4] = [
             "sbat,1,a",
             "sbat,1,a\n",

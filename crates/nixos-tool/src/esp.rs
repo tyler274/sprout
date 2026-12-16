@@ -251,8 +251,28 @@ pub fn select_kept_generations(
     configuration_limit: Option<usize>,
     booted_generation: Option<u64>,
 ) -> Vec<&GenerationSpec> {
-    let mut sorted: Vec<&GenerationSpec> = generations.iter().collect();
-    sorted.sort_by(|a, b| b.id.cmp(&a.id).then_with(|| a.profile.cmp(&b.profile)));
+    let mut sorted: Vec<&GenerationSpec> = Vec::with_capacity(generations.len());
+    for g in generations {
+        sorted.push(g);
+    }
+    // Stable insertion sort descending by `id`, then ascending by `profile`.
+    // Keeps CBMC proof verification tractable (no driftsort) and is fast for typical ESP counts.
+    for i in 1..sorted.len() {
+        let mut j = i;
+        while j > 0 {
+            let ord = sorted[j - 1]
+                .id
+                .cmp(&sorted[j].id)
+                .reverse()
+                .then_with(|| sorted[j - 1].profile.cmp(&sorted[j].profile));
+            if ord == std::cmp::Ordering::Greater {
+                sorted.swap(j - 1, j);
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+    }
 
     let Some(limit) = configuration_limit.filter(|&l| l > 0) else {
         return sorted;
@@ -276,10 +296,13 @@ pub fn select_kept_generations(
         kept_ids.push(booted);
     }
 
-    sorted
-        .into_iter()
-        .filter(|gen_spec| kept_ids.contains(&gen_spec.id))
-        .collect()
+    let mut out = Vec::with_capacity(sorted.len());
+    for gen_spec in sorted {
+        if kept_ids.contains(&gen_spec.id) {
+            out.push(gen_spec);
+        }
+    }
+    out
 }
 
 /// Core allocation-free GC eligibility predicate deciding whether `candidate` on disk may be
@@ -545,7 +568,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(6)]
     fn select_kept_generations_preserves_current_and_booted() {
         let id0: u64 = kani::any();
         let id1: u64 = kani::any();
