@@ -84,38 +84,56 @@ pub fn is_safe_esp_rel_path(rel: &str) -> bool {
     true
 }
 
-fn split_once_ascii(s: &str, delim: u8) -> Option<(&str, &str)> {
-    let bytes = s.as_bytes();
+fn split_once_byte(bytes: &[u8], delim: u8) -> Option<(&[u8], &[u8])> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == delim {
-            return Some((&s[..i], &s[i + 1..]));
+            return Some((&bytes[..i], &bytes[i + 1..]));
         }
         i += 1;
     }
     None
 }
 
-fn rsplit_once_ascii(s: &str, delim: u8) -> Option<(&str, &str)> {
-    let bytes = s.as_bytes();
+fn rsplit_once_byte(bytes: &[u8], delim: u8) -> Option<(&[u8], &[u8])> {
     let mut i = bytes.len();
     while i > 0 {
         i -= 1;
         if bytes[i] == delim {
-            return Some((&s[..i], &s[i + 1..]));
+            return Some((&bytes[..i], &bytes[i + 1..]));
         }
     }
     None
 }
 
-/// Parses a BLS Type #2 UKI filename (`<stem>.efi`, `<stem>+<tries>.efi`, or
-/// `<stem>+<tries>-<done>.efi`) and returns its canonical `<stem>` without extension or counter.
-pub fn parse_boot_counter_stem(file_name: &str) -> Option<&str> {
-    let split = file_name.len().checked_sub(4)?;
-    if split == 0 || !file_name.is_char_boundary(split) {
+fn all_ascii_digits(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn is_valid_boot_counter_bytes(counter: &[u8]) -> bool {
+    if let Some((left, done)) = split_once_byte(counter, b'-') {
+        all_ascii_digits(left) && all_ascii_digits(done)
+    } else {
+        all_ascii_digits(counter)
+    }
+}
+
+fn parse_boot_counter_stem_len(bytes: &[u8]) -> Option<usize> {
+    let split = bytes.len().checked_sub(4)?;
+    if split == 0 {
         return None;
     }
-    let ext = &file_name.as_bytes()[split..];
+    let ext = &bytes[split..];
     if ext[0] != b'.'
         || !ext[1].eq_ignore_ascii_case(&b'e')
         || !ext[2].eq_ignore_ascii_case(&b'f')
@@ -123,36 +141,33 @@ pub fn parse_boot_counter_stem(file_name: &str) -> Option<&str> {
     {
         return None;
     }
-    let without_ext = &file_name[..split];
-    if let Some((stem, counter)) = rsplit_once_ascii(without_ext, b'+')
+    let without_ext = &bytes[..split];
+    if let Some((stem, counter)) = rsplit_once_byte(without_ext, b'+')
         && !stem.is_empty()
-        && is_valid_boot_counter(counter)
+        && is_valid_boot_counter_bytes(counter)
     {
-        return Some(stem);
+        return Some(stem.len());
     }
-    Some(without_ext)
+    Some(split)
 }
 
-fn is_valid_boot_counter(counter: &str) -> bool {
-    if let Some((left, done)) = split_once_ascii(counter, b'-') {
-        !left.is_empty()
-            && !done.is_empty()
-            && left.bytes().all(|b| b.is_ascii_digit())
-            && done.bytes().all(|b| b.is_ascii_digit())
-    } else {
-        !counter.is_empty() && counter.bytes().all(|b| b.is_ascii_digit())
-    }
+/// Parses a BLS Type #2 UKI filename (`<stem>.efi`, `<stem>+<tries>.efi`, or
+/// `<stem>+<tries>-<done>.efi`) and returns its canonical `<stem>` without extension or counter.
+pub fn parse_boot_counter_stem(file_name: &str) -> Option<&str> {
+    let stem_len = parse_boot_counter_stem_len(file_name.as_bytes())?;
+    Some(&file_name[..stem_len])
 }
 
 /// Splits a relative ESP path (`EFI/Linux/foo+3.efi`) into `(parent_dir, stem)` when it refers to
 /// an `.efi` file.
 pub fn split_efi_parent_and_stem(rel: &str) -> Option<(&str, &str)> {
-    let (parent, file_name) = match rsplit_once_ascii(rel, b'/') {
-        Some((p, f)) => (p, f),
-        None => ("", rel),
+    let bytes = rel.as_bytes();
+    let (parent_len, file_start) = match rsplit_once_byte(bytes, b'/') {
+        Some((p, _)) => (p.len(), p.len() + 1),
+        None => (0, 0),
     };
-    let stem = parse_boot_counter_stem(file_name)?;
-    Some((parent, stem))
+    let stem_len = parse_boot_counter_stem_len(&bytes[file_start..])?;
+    Some((&rel[..parent_len], &rel[file_start..file_start + stem_len]))
 }
 
 /// Returns all `.efi` filenames in `dir` that match the canonical boot-counter `stem`.
@@ -603,12 +618,18 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(16)]
-    fn gc_plan_never_deletes_foreign_or_traversal_paths() {
+    #[kani::unwind(8)]
+    fn gc_plan_never_deletes_traversal_paths() {
         let active: [&str; 0] = [];
-        // Unsafe / traversal paths are never removed even if present in `prev`.
+        // Unsafe / traversal paths are rejected before scanning `prev`.
         assert!(!should_gc_candidate("../x", &["../x"], &active));
         assert!(!should_gc_candidate("/y", &["/y"], &active));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn gc_plan_never_deletes_foreign_files() {
+        let active: [&str; 0] = [];
         // Foreign files (not in `prev` by path or stem) are never removed.
         assert!(!should_gc_candidate("a/for.efi", &["a/g1+3.efi"], &active));
     }
