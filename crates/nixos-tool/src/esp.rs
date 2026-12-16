@@ -540,9 +540,9 @@ mod kani_proofs {
             "", "/", "\\", "/etc/a", "\\EFI\\a", "..", "../x", "a/../x", "a\\..\\x", "a/./b",
             "a//b", "C:/a", "a\0b", "a/b.efi",
         ];
-        let idx: usize = kani::any();
-        kani::assume(idx < PATHS.len());
-        check_safe_path_invariants(PATHS[idx]);
+        for path in PATHS {
+            check_safe_path_invariants(path);
+        }
     }
 
     #[kani::proof]
@@ -560,10 +560,10 @@ mod kani_proofs {
             "+3.efi",
             "a.conf",
         ];
-        let idx: usize = kani::any();
-        kani::assume(idx < NAMES.len());
-        if let Some(stem) = parse_boot_counter_stem(NAMES[idx]) {
-            assert!(!stem.is_empty());
+        for name in NAMES {
+            if let Some(stem) = parse_boot_counter_stem(name) {
+                assert!(!stem.is_empty());
+            }
         }
     }
 
@@ -607,8 +607,6 @@ mod kani_proofs {
         let keep_g1: bool = kani::any();
         let keep_g2: bool = kani::any();
         let include_traversal: bool = kani::any();
-        let idx: usize = kani::any();
-        kani::assume(idx < CANDIDATES.len());
 
         let prev_all: [&str; 4] = ["a/g1+3.efi", "a/g2+3.efi", "../x", "/y"];
         let prev = if include_traversal {
@@ -629,30 +627,31 @@ mod kani_proofs {
         }
         let active = &active_buf[..active_len];
 
-        let candidate = CANDIDATES[idx];
-        let remove = should_gc_candidate(candidate, prev, active);
+        for candidate in CANDIDATES {
+            let remove = should_gc_candidate(candidate, prev, active);
 
-        // Unsafe / traversal paths are never removed.
-        if !is_safe_esp_rel_path(candidate) {
-            assert!(!remove);
-        }
-        // Foreign files (not in `prev` by path or stem) are never removed.
-        if candidate == "a/for.efi" || candidate == "b/win.efi" {
-            assert!(!remove);
-        }
-        // Active stems (even under in-place `+tries-done` rename) are never removed.
-        if keep_g1 && candidate == "a/g1+2-1.efi" {
-            assert!(!remove);
-        }
-        if keep_g2 && candidate == "a/g2.efi" {
-            assert!(!remove);
-        }
-        // Stale managed stems ARE cleaned up when no longer active.
-        if !keep_g1 && candidate == "a/g1+2-1.efi" {
-            assert!(remove);
-        }
-        if !keep_g2 && candidate == "a/g2.efi" {
-            assert!(remove);
+            // Unsafe / traversal paths are never removed.
+            if !is_safe_esp_rel_path(candidate) {
+                assert!(!remove);
+            }
+            // Foreign files (not in `prev` by path or stem) are never removed.
+            if candidate == "a/for.efi" || candidate == "b/win.efi" {
+                assert!(!remove);
+            }
+            // Active stems (even under in-place `+tries-done` rename) are never removed.
+            if keep_g1 && candidate == "a/g1+2-1.efi" {
+                assert!(!remove);
+            }
+            if keep_g2 && candidate == "a/g2.efi" {
+                assert!(!remove);
+            }
+            // Stale managed stems ARE cleaned up when no longer active.
+            if !keep_g1 && candidate == "a/g1+2-1.efi" {
+                assert!(remove);
+            }
+            if !keep_g2 && candidate == "a/g2.efi" {
+                assert!(remove);
+            }
         }
     }
 }
