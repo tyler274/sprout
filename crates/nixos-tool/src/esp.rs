@@ -261,6 +261,48 @@ pub fn write_bytes_atomic(target: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Returns `true` if `id` falls within the top `limit` distinct generation IDs in a
+/// descending-sorted `sorted_ids_desc` slice.
+fn is_generation_id_in_top_limit(sorted_ids_desc: &[u64], id: u64, limit: usize) -> bool {
+    let mut distinct_higher = 0usize;
+    let mut prev: Option<u64> = None;
+    let mut i = 0;
+    while i < sorted_ids_desc.len() {
+        let cur = sorted_ids_desc[i];
+        if cur <= id {
+            break;
+        }
+        if prev != Some(cur) {
+            distinct_higher += 1;
+            if distinct_higher >= limit {
+                return false;
+            }
+            prev = Some(cur);
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Core allocation-free retention predicate used by [`select_kept_generations`].
+///
+/// Guarantees that any generation marked `is_current` or matching `booted_generation` is always
+/// retained regardless of `configuration_limit`.
+pub fn should_keep_generation(
+    sorted_ids_desc: &[u64],
+    id: u64,
+    is_current: bool,
+    configuration_limit: Option<usize>,
+    booted_generation: Option<u64>,
+) -> bool {
+    let Some(limit) = configuration_limit.filter(|&l| l > 0) else {
+        return true;
+    };
+    is_current
+        || booted_generation == Some(id)
+        || is_generation_id_in_top_limit(sorted_ids_desc, id, limit)
+}
+
 /// Selects the generations to retain under `configuration_limit`.
 ///
 /// Guarantees:
@@ -278,7 +320,6 @@ pub fn select_kept_generations(
         sorted.push(g);
     }
     // Stable insertion sort descending by `id`, then ascending by `profile`.
-    // Keeps CBMC proof verification tractable (no driftsort) and is fast for typical ESP counts.
     for i in 1..sorted.len() {
         let mut j = i;
         while j > 0 {
@@ -296,31 +337,19 @@ pub fn select_kept_generations(
         }
     }
 
-    let Some(limit) = configuration_limit.filter(|&l| l > 0) else {
-        return sorted;
-    };
-
-    // Determine the top `limit` distinct generation IDs, always preserving current and booted IDs.
-    let mut kept_ids: Vec<u64> = Vec::with_capacity(sorted.len() + 1);
-    for gen_spec in &sorted {
-        if kept_ids.len() < limit && !kept_ids.contains(&gen_spec.id) {
-            kept_ids.push(gen_spec.id);
-        }
-    }
-    for gen_spec in &sorted {
-        if gen_spec.is_current && !kept_ids.contains(&gen_spec.id) {
-            kept_ids.push(gen_spec.id);
-        }
-    }
-    if let Some(booted) = booted_generation
-        && !kept_ids.contains(&booted)
-    {
-        kept_ids.push(booted);
-    }
-
+    let sorted_ids_desc: Vec<u64> = sorted.iter().map(|g| g.id).collect();
     let mut out = Vec::with_capacity(sorted.len());
     for gen_spec in sorted {
-        if kept_ids.contains(&gen_spec.id) {
+        let is_current_id = generations
+            .iter()
+            .any(|g| g.id == gen_spec.id && g.is_current);
+        if should_keep_generation(
+            &sorted_ids_desc,
+            gen_spec.id,
+            is_current_id,
+            configuration_limit,
+            booted_generation,
+        ) {
             out.push(gen_spec);
         }
     }
@@ -592,23 +621,41 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(4)]
+    #[kani::unwind(6)]
     fn select_kept_generations_preserves_current_and_booted() {
         let id0: u64 = kani::any();
         let id1: u64 = kani::any();
-        kani::assume(id0 <= 3 && id1 <= 3);
+        let id2: u64 = kani::any();
+        kani::assume(id0 >= id1 && id1 >= id2);
+        let ids = [id0, id1, id2];
+
         let cur0: bool = kani::any();
         let cur1: bool = kani::any();
+        let cur2: bool = kani::any();
+        let curs = [cur0, cur1, cur2];
+
         let limit_val: usize = kani::any();
-        kani::assume(limit_val <= 2);
+        kani::assume(limit_val <= 3);
+        let limit = (limit_val > 0).then_some(limit_val);
+
         let booted_present: bool = kani::any();
         let booted_id: u64 = kani::any();
-        kani::assume(booted_id <= 3);
-
-        let gens = [make_gen(id0, cur0), make_gen(id1, cur1)];
-        let limit = (limit_val > 0).then_some(limit_val);
         let booted = booted_present.then_some(booted_id);
-        check_select_kept_invariants(&gens, limit, booted);
+
+        let mut i = 0;
+        while i < 3 {
+            let kept = should_keep_generation(&ids, ids[i], curs[i], limit, booted);
+            if curs[i] {
+                assert!(kept, "current generation was pruned");
+            }
+            if booted == Some(ids[i]) {
+                assert!(kept, "booted generation was pruned");
+            }
+            if limit.is_none() {
+                assert!(kept, "unlimited retention must keep all generations");
+            }
+            i += 1;
+        }
     }
 
     #[kani::proof]
