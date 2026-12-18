@@ -11,6 +11,10 @@ We currently only support `x86_64-unknown-uefi` and `aarch64-unknown-uefi` targe
 To test your changes in QEMU, please run `./hack/dev/boot.sh`, you can specify `x86_64` or `aarch64`
 as an argument to boot.sh to boot the specified architecture.
 
+On Nix, `nix develop` provides QEMU for both architectures, `swtpm` and the signing tools. On
+`x86_64-linux` it also sets `OVMF_CODE_PATH` and `OVMF_VARS_PATH` to Secure Boot OVMF, which the
+`./hack/dev/secureboot` harnesses use.
+
 ## Crate Structure
 
 Sprout is split into multiple crates:

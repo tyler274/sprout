@@ -65,7 +65,6 @@ detect_ovmf() {
 		"/usr/share/OVMF/OVMF_CODE.secboot.fd:/usr/share/OVMF/OVMF_VARS.fd"
 		"/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd:/usr/share/edk2/ovmf/OVMF_VARS.fd"
 		"/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd:/usr/share/edk2/x64/OVMF_VARS.4m.fd"
-		"/run/libvirt/nix-ovmf/OVMF_CODE.fd:/run/libvirt/nix-ovmf/OVMF_VARS.fd"
 	)
 	local pair code vars
 	for pair in "${pairs[@]}"; do
@@ -77,16 +76,7 @@ detect_ovmf() {
 			return 0
 		fi
 	done
-	if command -v nix >/dev/null 2>&1; then
-		local nix_ovmf
-		nix_ovmf="$(nix eval --raw nixpkgs#OVMFFull.fd 2>/dev/null || true)"
-		if [ -n "${nix_ovmf}" ] && [ -f "${nix_ovmf}/FV/OVMF_CODE.fd" ] && [ -f "${nix_ovmf}/FV/OVMF_VARS.fd" ]; then
-			OVMF_CODE_PATH="${nix_ovmf}/FV/OVMF_CODE.fd"
-			OVMF_VARS_PATH="${nix_ovmf}/FV/OVMF_VARS.fd"
-			return 0
-		fi
-	fi
-	die "unable to locate Secure Boot OVMF firmware; set OVMF_CODE_PATH and OVMF_VARS_PATH"
+	die "unable to locate Secure Boot OVMF firmware; run inside 'nix develop' or set OVMF_CODE_PATH and OVMF_VARS_PATH"
 }
 
 if [ "${SKIP_BUILD:-0}" != "1" ]; then

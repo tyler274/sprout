@@ -60,20 +60,27 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         {
-          default = pkgs.mkShell {
-            packages = with pkgs; [
-              dosfstools
-              mtools
-              openssl
-              parted
-              python3
-              python3Packages.virt-firmware
-              qemu_kvm
-              sbctl
-              sbsigntool
-              swtpm
-            ];
-          };
+          default = pkgs.mkShell (
+            {
+              packages = with pkgs; [
+                dosfstools
+                mtools
+                openssl
+                parted
+                python3
+                python3Packages.virt-firmware
+                qemu
+                sbctl
+                sbsigntool
+                swtpm
+              ];
+            }
+            # The Secure Boot harnesses in hack/dev/secureboot boot x86_64 q35 with this firmware.
+            // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+              OVMF_CODE_PATH = "${pkgs.OVMFFull.fd}/FV/OVMF_CODE.fd";
+              OVMF_VARS_PATH = "${pkgs.OVMFFull.fd}/FV/OVMF_VARS.fd";
+            }
+          );
         }
       );
 
