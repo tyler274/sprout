@@ -135,6 +135,135 @@ fn bootable_entry(
     boot
 }
 
+/// Generates BLS Type #1 entries from a read-only OpenZFS dataset or snapshot directory.
+fn generate_type1_zfs(
+    context: &Rc<SproutContext>,
+    bls: &BlsConfiguration,
+    uri: &eficore::zfs::ZfsUri,
+    entry_root: &str,
+) -> Result<Vec<(BlsEntry, BootableEntry)>> {
+    let strict = context.root().options().bls_strict_mode;
+    let entries_dir = eficore::zfs::join_zfs_path(uri.path(), "entries");
+
+    eficore::zfs::with_zpl(uri, |zpl| {
+        let dir_entries = eficore::zfs::read_dir_optional(zpl, &entries_dir)?;
+        let mut entries = Vec::new();
+
+        for dir_entry in dir_entries {
+            if dir_entry.d_type != 8 && dir_entry.d_type != 0 {
+                continue;
+            }
+            if dir_entry.d_type == 0
+                && !matches!(
+                    zpl.stat(dir_entry.ino).map(|st| st.node_type),
+                    Ok(eficore::zfs::ZplNodeType::RegularFile)
+                )
+            {
+                continue;
+            }
+
+            let file_name = dir_entry.name;
+            let Some((stem, extension)) = strip_extension(&file_name, ".conf") else {
+                continue;
+            };
+            if file_name.starts_with('.') || stem.is_empty() || is_reserved_entry_name(&file_name) {
+                continue;
+            }
+            let extension = extension.to_string();
+            let (id, boot_counter) = {
+                let (id, counter) = BootCounter::parse(stem);
+                (id.to_string(), counter)
+            };
+            let name = id;
+
+            let full_entry_path = eficore::zfs::join_zfs_path(&entries_dir, &file_name);
+            let content = match eficore::zfs::read_file_bytes(zpl, &full_entry_path) {
+                Ok(content) => content,
+                Err(error) => {
+                    warn!("unable to read bls entry {}: {:#}", name, error);
+                    continue;
+                }
+            };
+            let content = match String::from_utf8(content) {
+                Ok(content) => content,
+                Err(error) => {
+                    warn!("unable to read bls entry {} as utf8: {}", name, error);
+                    continue;
+                }
+            };
+            let mut entry = match BlsEntry::from_str(&content) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    warn!("unable to parse bls entry {}: {}", name, error);
+                    continue;
+                }
+            };
+            entry.boot_counter = boot_counter;
+            if boot_counter.is_some() {
+                info!(
+                    "skipping boot counter updates for ZFS entry {}: ZFS is read-only",
+                    name
+                );
+            }
+
+            if !entry.is_valid() || !entry.matches_architecture(ARCHITECTURE) {
+                continue;
+            }
+
+            if entry.mixes_boot_targets() {
+                if strict {
+                    warn!(
+                        "hiding bls entry {} as it has more than one of linux, efi and uki",
+                        name
+                    );
+                    continue;
+                }
+                warn!(
+                    "bls entry {} has more than one of linux, efi and uki, which systemd-boot hides; \
+                     using the first of linux, efi and uki (strict mode hides it)",
+                    name
+                );
+            }
+
+            if let Some(target) = entry.chainload_path() {
+                let normalized_target = eficore::zfs::normalize_zfs_path(&target);
+                if !eficore::zfs::zpl_path_exists(zpl, &normalized_target) {
+                    if strict {
+                        warn!(
+                            "hiding bls entry {} as its file '{}' does not exist on ZFS",
+                            name, normalized_target
+                        );
+                        continue;
+                    }
+                    warn!(
+                        "bls entry {} refers to '{}', which does not exist on ZFS (strict mode hides it)",
+                        name, normalized_target
+                    );
+                }
+            }
+
+            let initrds = quirk_initrd_remove_tuned(entry.initrd_paths());
+            if initrds.len() > BLS_INITRD_SLOTS {
+                warn!(
+                    "bls entry {} has more than {} initrds, skipping",
+                    name, BLS_INITRD_SLOTS
+                );
+                continue;
+            }
+
+            let mut boot = bootable_entry(context, bls, &name, &entry, &initrds, entry_root);
+            boot.set_id_suffix(&extension);
+            if entry.profile_number() > 0 {
+                boot.mark_extra_profile();
+            }
+            // ZFS boot pools are mounted strictly read-only, so no BootCounterTarget is attached.
+            entries.push((entry, boot));
+        }
+
+        Ok(entries)
+    })
+}
+
 /// Generates the BLS Type #1 entries from the entries directory under `path`.
 /// The conversion is best-effort and will ignore any unsupported entries.
 fn generate_type1(
@@ -143,6 +272,11 @@ fn generate_type1(
     path: &str,
     entry_root: &str,
 ) -> Result<Vec<(BlsEntry, BootableEntry)>> {
+    if let Some(uri) = eficore::zfs::ZfsUri::parse(path) {
+        let uri = uri.context("invalid ZFS BLS path")?;
+        return generate_type1_zfs(context, bls, &uri, entry_root);
+    }
+
     let strict = context.root().options().bls_strict_mode;
     let mut entries = Vec::new();
 
@@ -335,6 +469,100 @@ fn generate_type1(
     Ok(entries)
 }
 
+/// Generates BLS Type #2 entries from unified kernel images stored on a read-only ZFS dataset.
+fn generate_type2_zfs(
+    context: &Rc<SproutContext>,
+    bls: &BlsConfiguration,
+    uri: &eficore::zfs::ZfsUri,
+    entry_root: &str,
+    entries: &[(BlsEntry, BootableEntry)],
+) -> Result<Vec<(BlsEntry, BootableEntry)>> {
+    let mut found: Vec<(BlsEntry, BootableEntry)> = Vec::new();
+    let strict = context.root().options().bls_strict_mode;
+    for image in uki::scan_zfs(uri, strict)? {
+        if image.machine != PE_MACHINE {
+            info!(
+                "skipping {} as it is built for another architecture",
+                image.file_name
+            );
+            continue;
+        }
+        let file_name = image.file_name;
+        if is_reserved_entry_name(&file_name) {
+            continue;
+        }
+        let Some((stem, extension)) = strip_extension(&file_name, ".efi") else {
+            continue;
+        };
+        let extension = extension.to_string();
+        let (id, boot_counter) = BootCounter::parse(stem);
+        if id.is_empty() {
+            continue;
+        }
+        let id = id.to_string();
+        if boot_counter.is_some() {
+            info!(
+                "skipping boot counter updates for ZFS UKI {}: ZFS is read-only",
+                file_name
+            );
+        }
+
+        let mut suffixes: Vec<String> = Vec::new();
+        for profile in image.profiles {
+            if !profile.has_osrel {
+                info!(
+                    "skipping {} as it has no .osrel section, so it is not a unified kernel image",
+                    file_name
+                );
+                continue;
+            }
+            let index = profile.index.unwrap_or(0);
+            let mut suffix = profile_id_suffix(index, &profile.info);
+            if let Some(ref name) = suffix
+                && suffixes.contains(name)
+            {
+                suffix = Some(index.to_string());
+            }
+            if let Some(ref name) = suffix {
+                suffixes.push(name.clone());
+            }
+            let name = match suffix {
+                Some(ref suffix) => format!("{}@{}", id, suffix),
+                None => id.clone(),
+            };
+            if strict && profile.entry.title.is_none() {
+                warn!(
+                    "hiding unified kernel image {} as it has no name in its os-release",
+                    file_name
+                );
+                continue;
+            }
+
+            let mut entry = profile.entry;
+            entry.boot_counter = boot_counter;
+            let mut boot = bootable_entry(context, bls, &name, &entry, &[], entry_root);
+            boot.set_id_suffix(&extension);
+            if let Some(ref suffix) = suffix {
+                boot.set_id_profile(suffix);
+            }
+            if entries
+                .iter()
+                .chain(found.iter())
+                .any(|(_, other)| other.id() == boot.id())
+            {
+                warn!(
+                    "unified kernel image {} has the same id as another entry, skipping",
+                    file_name
+                );
+                continue;
+            }
+            // ZFS boot pools are mounted strictly read-only, so no BootCounterTarget is attached.
+            found.push((entry, boot));
+        }
+    }
+    Ok(found)
+}
+
 /// Generates the BLS Type #2 entries from the unified kernel images in the `uki_path` directory.
 /// An image with the same id as one of the Type #1 `entries` is skipped.
 fn generate_type2(
@@ -344,6 +572,11 @@ fn generate_type2(
     entry_root: &str,
     entries: &[(BlsEntry, BootableEntry)],
 ) -> Result<Vec<(BlsEntry, BootableEntry)>> {
+    if let Some(uri) = eficore::zfs::ZfsUri::parse(uki_path) {
+        let uri = uri.context("invalid ZFS UKI path")?;
+        return generate_type2_zfs(context, bls, &uri, entry_root, entries);
+    }
+
     let resolved = eficore::path::resolve_path(Some(context.root().loaded_image_path()?), uki_path)
         .context("unable to resolve uki path")?;
     let directory = resolved

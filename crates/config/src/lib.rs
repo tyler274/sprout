@@ -10,6 +10,7 @@ use crate::entries::EntryDeclaration;
 use crate::extractors::ExtractorDeclaration;
 use crate::generators::GeneratorDeclaration;
 use crate::phases::PhasesConfiguration;
+use crate::zfs::ZfsBootConfiguration;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ pub mod entries;
 pub mod extractors;
 pub mod generators;
 pub mod phases;
+pub mod zfs;
 
 /// This is the latest version of the sprout configuration format.
 /// This must be incremented when the configuration breaks compatibility.
@@ -77,6 +79,9 @@ pub struct RootConfiguration {
     /// the early phase.
     #[serde(default)]
     pub phases: PhasesConfiguration,
+    /// Optional read-only OpenZFS boot-pool source behind the Stage-1 FAT32 ESP.
+    #[serde(default)]
+    pub zfs: Option<ZfsBootConfiguration>,
 }
 
 /// Options configuration for Sprout, used when the corresponding options are not specified.
@@ -159,6 +164,7 @@ impl Default for RootConfiguration {
             entries: Default::default(),
             generators: Default::default(),
             phases: Default::default(),
+            zfs: None,
         }
     }
 }
@@ -249,6 +255,12 @@ mod tests {
     fn menu_timeout_is_unset_by_default() {
         assert_eq!(RootConfiguration::default().options.menu_timeout, None);
         assert_eq!(empty().options.menu_timeout, None);
+    }
+
+    #[test]
+    fn zfs_is_unset_by_default() {
+        assert_eq!(RootConfiguration::default().zfs, None);
+        assert_eq!(empty().zfs, None);
     }
 
     #[test]

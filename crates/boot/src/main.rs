@@ -13,12 +13,18 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 use anyhow::{Context, Result, bail};
 use core::{ops::Deref, time::Duration};
 use edera_sprout_bls::{ConsoleMode, LoaderConf, LoaderTimeout, compare_versions};
-use edera_sprout_config::{DEFAULT_MENU_TIMEOUT_SECONDS, RootConfiguration};
+use edera_sprout_config::{
+    DEFAULT_MENU_TIMEOUT_SECONDS, RootConfiguration,
+    actions::{ActionDeclaration, chainload::ChainloadConfiguration},
+    entries::EntryDeclaration,
+    generators::{GeneratorDeclaration, bls::BlsConfiguration},
+};
 use eficore::{
     bootloader_interface::{BootloaderInterface, BootloaderInterfaceTimeout},
     partition::PartitionGuidForm,
@@ -141,6 +147,109 @@ fn load_loader_conf(context: &SproutContext) -> Result<LoaderConf> {
     // Read what is valid, as a stray byte should not discard the whole file.
     let content = String::from_utf8_lossy(&content);
     Ok(LoaderConf::parse(&content))
+}
+
+/// Inserts a BLS generator and matching chainload action targeting `bls_path` when auto-entries
+/// are enabled for `[zfs]` (either the resolved ZFS dataset/snapshot or its Stage-1 fallback).
+fn register_zfs_bls_generator(
+    config: &mut RootConfiguration,
+    generator_name: &str,
+    action_name: &str,
+    bls_path: String,
+) {
+    config.generators.insert(
+        generator_name.to_string(),
+        GeneratorDeclaration {
+            bls: Some(BlsConfiguration {
+                entry: EntryDeclaration {
+                    title: "$title".to_string(),
+                    actions: vec![action_name.to_string()],
+                    ..Default::default()
+                },
+                path: bls_path,
+                uki_path: None,
+                xbootldr: false,
+                pin_names: true,
+            }),
+            ..Default::default()
+        },
+    );
+    config.actions.insert(
+        action_name.to_string(),
+        ActionDeclaration {
+            chainload: Some(ChainloadConfiguration {
+                path: "$entry-root\\$chainload".to_string(),
+                options: vec!["$options".to_string()],
+                linux_initrd: None,
+                linux_initrd_chain: (0..generators::bls::BLS_INITRD_SLOTS)
+                    .map(|slot| format!("$entry-root\\$initrd-{}", slot))
+                    .collect(),
+                devicetree: Some("$entry-root\\$devicetree".to_string()),
+            }),
+            ..Default::default()
+        },
+    );
+}
+
+/// Resolves the optional `[zfs]` boot-pool source after UEFI drivers have loaded, exposing
+/// `$zfs-root` and registering a read-only BLS generator unless disabled or already declared.
+fn configure_zfs_boot(config: &mut RootConfiguration) -> Result<()> {
+    let Some(zfs_cfg) = config.zfs.clone() else {
+        return Ok(());
+    };
+
+    match eficore::zfs::resolve_boot_root(
+        &zfs_cfg.pool,
+        zfs_cfg.dataset.as_deref(),
+        zfs_cfg.snapshot.as_deref(),
+    ) {
+        Ok(zfs_root) => {
+            info!("ZFS boot root resolved: {}", zfs_root);
+            config
+                .values
+                .insert("zfs-root".to_string(), zfs_root.clone());
+
+            let has_zfs_generator = config.generators.values().any(|g| {
+                g.bls
+                    .as_ref()
+                    .is_some_and(|b| b.path.starts_with("zfs:") || b.path.contains("$zfs-root"))
+            });
+            if zfs_cfg.auto_entries && !has_zfs_generator {
+                register_zfs_bls_generator(
+                    config,
+                    "zfs-bls",
+                    "zfs-chainload",
+                    format!("{}\\loader", zfs_root),
+                );
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if let Some(fallback) = zfs_cfg.fallback {
+                warn!(
+                    "unable to open ZFS boot source ({:#}); falling back to {}",
+                    error, fallback
+                );
+                let fallback_root = BlsConfiguration::root_of(&fallback).to_string();
+                config.values.insert("zfs-root".to_string(), fallback_root);
+                let has_fallback_generator = config
+                    .generators
+                    .values()
+                    .any(|g| g.bls.as_ref().is_some_and(|b| b.path == fallback));
+                if zfs_cfg.auto_entries && !has_fallback_generator {
+                    register_zfs_bls_generator(
+                        config,
+                        "zfs-fallback-bls",
+                        "zfs-fallback-chainload",
+                        fallback,
+                    );
+                }
+                Ok(())
+            } else {
+                Err(error).context("unable to open configured ZFS boot source")
+            }
+        }
+    }
 }
 
 /// Run Sprout, returning an error if one occurs.
@@ -285,6 +394,9 @@ fn run(reboot_on_error: &mut bool) -> Result<()> {
 
     // Load all configured drivers.
     drivers::load(context.clone(), &config.drivers).context("unable to load drivers")?;
+
+    // Resolve the optional read-only OpenZFS boot-pool source after drivers are loaded.
+    configure_zfs_boot(&mut config)?;
 
     // If --autoconfigure is specified or the loaded configuration has autoconfigure enabled,
     // trigger the autoconfiguration mechanism.

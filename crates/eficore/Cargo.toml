@@ -11,6 +11,7 @@ edition.workspace = true
 anyhow.workspace = true
 bitflags.workspace = true
 edera-sprout-bls.path = "../bls"
+edera-sprout-zfs.path = "../zfs"
 elymalloc-core.workspace = true
 log.workspace = true
 spin.workspace = true

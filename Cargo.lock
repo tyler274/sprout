@@ -124,6 +124,7 @@ dependencies = [
  "anyhow",
  "bitflags",
  "edera-sprout-bls",
+ "edera-sprout-zfs",
  "elymalloc-core",
  "log",
  "spin",
@@ -148,6 +149,14 @@ dependencies = [
  "log",
  "uefi",
  "uefi-raw",
+]
+
+[[package]]
+name = "edera-sprout-zfs"
+version = "0.0.31"
+dependencies = [
+ "anyhow",
+ "moss-zfs",
 ]
 
 [[package]]
@@ -240,6 +249,11 @@ dependencies = [
  "adler2",
  "simd-adler32",
 ]
+
+[[package]]
+name = "moss-zfs"
+version = "0.1.0"
+source = "git+https://github.com/tyler274/moss-kernel.git?branch=master#077268728e12115fd0651158a2924672026ab7f8"
 
 [[package]]
 name = "png"

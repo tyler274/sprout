@@ -33,6 +33,11 @@ fn register_media_loader_bytes(
 /// like `kernel` or `initrd`.
 fn read_loader_payload(context: &Rc<SproutContext>, what: &str, path: &str) -> Result<Vec<u8>> {
     let path = context.stamp(path);
+    if let Some(uri) = eficore::zfs::ZfsUri::parse(&path) {
+        let uri = uri.with_context(|| format!("invalid ZFS {} path", what))?;
+        return eficore::zfs::read_file(&uri)
+            .with_context(|| format!("unable to read {} file from ZFS", what));
+    }
     eficore::path::read_file_contents(Some(context.root().loaded_image_path()?), &path)
         .context(format!("unable to read {} file", what))
 }

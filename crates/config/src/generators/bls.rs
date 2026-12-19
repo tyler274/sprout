@@ -48,6 +48,11 @@ impl BlsConfiguration {
     /// The device of the stamped BLS path `bls_path`, which is everything up to the last slash,
     /// and which is empty for a path on the partition Sprout was loaded from.
     pub fn root_of(bls_path: &str) -> &str {
+        if bls_path.starts_with("zfs:")
+            && let Some(index) = bls_path.find(":/")
+        {
+            return &bls_path[..index + 2];
+        }
         bls_path.rfind('/').map_or("", |index| &bls_path[..=index])
     }
 
@@ -95,6 +100,14 @@ mod tests {
             BlsConfiguration::root_of("PciRoot(0x0)/HD(2,GPT,abc)/\\loader"),
             "PciRoot(0x0)/HD(2,GPT,abc)/"
         );
+        assert_eq!(
+            BlsConfiguration::root_of("zfs:rpool/ROOT/default@s1:/\\loader"),
+            "zfs:rpool/ROOT/default@s1:/"
+        );
+        assert_eq!(
+            BlsConfiguration::root_of("zfs:rpool/ROOT/default:/loader/sub"),
+            "zfs:rpool/ROOT/default:/"
+        );
     }
 
     #[test]
@@ -118,6 +131,11 @@ mod tests {
             bls.uki_path_for("PciRoot(0x0)/HD(2,GPT,abc)/\\loader")
                 .as_deref(),
             Some("PciRoot(0x0)/HD(2,GPT,abc)/\\EFI\\Linux")
+        );
+        assert_eq!(
+            bls.uki_path_for("zfs:rpool/ROOT/default:/\\loader")
+                .as_deref(),
+            Some("zfs:rpool/ROOT/default:/\\EFI\\Linux")
         );
     }
 

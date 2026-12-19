@@ -15,6 +15,7 @@ sits next to it. For installing Sprout, see the [setup guides](./setup).
 - [`entries`](#entries)
 - [`generators`](#generators)
 - [`phases`](#phases)
+- [`zfs`](#zfs)
 - [Autoconfiguration](#autoconfiguration)
 - [Bootloader Specification support](#bootloader-specification-support)
 - [Strict mode](#strict-mode)
@@ -67,6 +68,7 @@ version = 1
 [entries.x]     # items in the boot menu
 [generators.x]  # makes entries from data
 [[phases.early]]    # actions to run at set points
+[zfs]           # read-only OpenZFS boot pool behind the ESP
 ```
 
 The pieces fit together like this: an **entry** is a menu item that runs **actions**; an action is configured
@@ -77,12 +79,13 @@ Order at boot:
 
 1. `phases.early`
 2. drivers load
-3. autoconfiguration, if enabled
-4. extractors run
-5. `phases.startup`
-6. entries and generators produce the menu
-7. an entry is chosen
-8. `phases.late`, then the entry's actions
+3. `[zfs]` boot pool opens, if configured
+4. autoconfiguration, if enabled
+5. extractors run
+6. `phases.startup`
+7. entries and generators produce the menu
+8. an entry is chosen
+9. `phases.late`, then the entry's actions
 
 ## Values
 
@@ -425,6 +428,44 @@ values.message = "drivers are loaded"
 
 Items run in order, and an action that fails stops the boot with an error. Note the double brackets: each
 item is one element of a list.
+
+## `zfs`
+
+Opens an OpenZFS pool read-only after drivers load, keeping Sprout and `sprout.toml` on the FAT32 ESP.
+Single-disk, mirror, and RAIDZ1/RAIDZ2 vdevs are probed across UEFI `BlockIO` handles using shared
+(`GetProtocol`) access so active filesystem drivers stay attached.
+
+```toml
+[zfs]
+pool = "rpool"
+dataset = "ROOT/default"
+snapshot = "pre-upgrade"
+fallback = "\\loader"
+auto-entries = true
+```
+
+| Key            | Type    | Default | Meaning                                                                 |
+|----------------|---------|---------|-------------------------------------------------------------------------|
+| `pool`         | string  |         | Name of the OpenZFS pool to open read-only. Required.                   |
+| `dataset`      | string  | pool `bootfs`, else pool root | Dataset path relative to `pool`, or a full `pool/...` name. |
+| `snapshot`     | string  | none    | Snapshot name on the selected dataset (opens `<dataset>@<snapshot>`).   |
+| `fallback`     | string  | none    | Fallback BLS path on the Stage-1 ESP (such as `\\loader`) when the ZFS pool, dataset, or snapshot cannot be opened. Without it, a failure stops the boot. |
+| `auto-entries` | boolean | `true`  | Add a BLS generator for the resolved ZFS root (or `fallback`) when no generator already targets a `zfs:` URI or `$zfs-root`. |
+
+When the pool opens, Sprout sets the value `$zfs-root` to `zfs:<dataset>[@<snapshot>]:/`. You can reference
+it in manual BLS generators, `chainload`, and `edera` paths, or write `zfs:` URIs directly:
+
+```toml
+[generators.moss]
+bls.path = "$zfs-root\\loader"
+bls.entry.title = "$title"
+bls.entry.actions = ["boot-moss"]
+```
+
+Path segments after `:/` accept backslashes or forward slashes and are normalized to POSIX paths for ZPL
+lookup. ZFS mounts are read-only, so BLS boot counters on ZFS entries are not decremented. UKI metadata
+measurement, Secure Boot verification, SBAT checks, and `.addon.efi` verification run on the loaded image
+bytes the same way as for FAT32 entries.
 
 ## Autoconfiguration
 

@@ -137,6 +137,55 @@ pub fn scan(filesystem: Handle, directory: &str, strict: bool) -> Result<Vec<Uki
     Ok(found)
 }
 
+/// Finds the `.efi` files in `uri`'s ZFS directory and reads their PE sections read-only.
+/// A missing directory has no images. Files that cannot be parsed as PE images are skipped.
+pub fn scan_zfs(uri: &eficore::zfs::ZfsUri, strict: bool) -> Result<Vec<UkiFile>> {
+    let dir_path = uri.path();
+    eficore::zfs::with_zpl(uri, |zpl| {
+        let entries = eficore::zfs::read_dir_optional(zpl, dir_path)?;
+        let mut names = Vec::new();
+        for entry in entries {
+            if entry.d_type != 8 && entry.d_type != 0 {
+                continue;
+            }
+            if !entry.name.starts_with('.') && strip_extension(&entry.name, ".efi").is_some() {
+                // Confirm node type when d_type is DT_UNKNOWN.
+                if entry.d_type == 0
+                    && !matches!(
+                        zpl.stat(entry.ino).map(|st| st.node_type),
+                        Ok(eficore::zfs::ZplNodeType::RegularFile)
+                    )
+                {
+                    continue;
+                }
+                names.push(entry.name);
+            }
+        }
+
+        let mut found = Vec::new();
+        for file_name in names {
+            let path = eficore::zfs::join_zfs_path(dir_path, &file_name);
+            match eficore::zfs::read_pe_from_zpl(zpl, &path, &UKI_SECTIONS, MAX_SECTION_SIZE) {
+                Ok(image) => found.push(UkiFile {
+                    file_name,
+                    machine: image.machine,
+                    profiles: uki_profiles(&image.sections)
+                        .into_iter()
+                        .map(|profile| UkiProfileEntry {
+                            index: profile.index,
+                            has_osrel: profile.sections.contains_key(".osrel"),
+                            entry: BlsEntry::from_uki_profile_with(&profile, &path, strict),
+                            info: profile.info,
+                        })
+                        .collect(),
+                }),
+                Err(error) => warn!("unable to read unified kernel image {}: {:#}", path, error),
+            }
+        }
+        Ok(found)
+    })
+}
+
 /// Reads selected sections of the PE image at `path` on an already-open directory.
 pub(crate) fn read_image_with_limit(
     root: &mut uefi::proto::media::file::Directory,

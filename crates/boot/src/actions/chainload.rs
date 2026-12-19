@@ -35,13 +35,23 @@ pub fn read_initrd(context: &Rc<SproutContext>, path: &str) -> Result<Option<Vec
     read_optional_file(context, path, "initrd")
 }
 
-/// Read the `what` at the stamped `path` relative to the sprout image.
-/// Provides [None] if the path refers to the root of a filesystem rather than a file.
+/// Read the `what` at the stamped `path` relative to the sprout image or from a `zfs:` URI.
+/// Provides [None] if the path refers to the root of a filesystem or dataset rather than a file.
 fn read_optional_file(
     context: &Rc<SproutContext>,
     path: &str,
     what: &str,
 ) -> Result<Option<Vec<u8>>> {
+    if let Some(uri) = eficore::zfs::ZfsUri::parse(path) {
+        let uri = uri.with_context(|| format!("invalid ZFS {} path", what))?;
+        if uri.is_root() {
+            return Ok(None);
+        }
+        let content = eficore::zfs::read_file(&uri)
+            .with_context(|| format!("unable to read {} from ZFS", what))?;
+        return Ok(Some(content));
+    }
+
     let Some(resolved) = resolve_optional_file(context, path, what)? else {
         return Ok(None);
     };
@@ -76,14 +86,26 @@ fn resolve_optional_file(
 /// Provides [None] if there is none to install, such as when the path refers to the root of a
 /// filesystem, or when Secure Boot is enabled, as a devicetree can't be verified.
 fn install_devicetree(context: &Rc<SproutContext>, path: &str) -> Result<Option<DeviceTree>> {
-    let Some(resolved) = resolve_optional_file(context, path, "devicetree")? else {
-        return Ok(None);
+    let content = if let Some(uri) = eficore::zfs::ZfsUri::parse(path) {
+        let uri = uri.context("invalid ZFS devicetree path")?;
+        if uri.is_root() {
+            return Ok(None);
+        }
+        if SecureBoot::enabled().unwrap_or(true) {
+            warn!("ignoring the devicetree, as Secure Boot is enabled");
+            return Ok(None);
+        }
+        eficore::zfs::read_file(&uri).context("unable to read devicetree from ZFS")?
+    } else {
+        let Some(resolved) = resolve_optional_file(context, path, "devicetree")? else {
+            return Ok(None);
+        };
+        if SecureBoot::enabled().unwrap_or(true) {
+            warn!("ignoring the devicetree, as Secure Boot is enabled");
+            return Ok(None);
+        }
+        resolved.read_file().context("unable to read devicetree")?
     };
-    if SecureBoot::enabled().unwrap_or(true) {
-        warn!("ignoring the devicetree, as Secure Boot is enabled");
-        return Ok(None);
-    }
-    let content = resolved.read_file().context("unable to read devicetree")?;
     PlatformTpm::log_event(
         PlatformTpm::PCR_BOOT_LOADER_CONFIG,
         &content,
@@ -290,6 +312,141 @@ fn inspect_uki_and_addons(
     }))
 }
 
+/// Measures UKI metadata sections into PCR 11 and returns extracted `.cmdline` and `.initrd`
+/// fragments along with verified global and per-UKI `.addon.efi` extras from `uri`.
+fn inspect_uki_and_addons_zfs(
+    sprout_image: Handle,
+    uri: &eficore::zfs::ZfsUri,
+) -> Result<Option<UkiRuntimeExtras>> {
+    let wanted = [".osrel", ".uname", ".cmdline", ".sbat", ".linux", ".initrd"];
+    eficore::zfs::with_zpl(uri, |zpl| {
+        let Ok(image) = eficore::zfs::read_pe_from_zpl(zpl, uri.path(), &wanted, MAX_SECTION_SIZE)
+        else {
+            return Ok(None);
+        };
+        let has_uki_marker = image
+            .sections
+            .iter()
+            .any(|s| s.name == ".osrel" || s.name == ".linux");
+        if !has_uki_marker {
+            return Ok(None);
+        }
+
+        let mut pcr11_payload = Vec::new();
+        for name in [".osrel", ".uname", ".cmdline", ".sbat"] {
+            if let Some(data) = image
+                .sections
+                .iter()
+                .find(|s| s.name == name)
+                .and_then(|s| s.data.as_deref())
+            {
+                pcr11_payload.extend_from_slice(name.as_bytes());
+                pcr11_payload.push(0);
+                pcr11_payload.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                pcr11_payload.extend_from_slice(data);
+            }
+        }
+        if !pcr11_payload.is_empty() {
+            PlatformTpm::log_event(
+                PlatformTpm::PCR_KERNEL,
+                &pcr11_payload,
+                "sprout: uki metadata",
+            )
+            .context("unable to measure UKI metadata into PCR 11")?;
+        }
+
+        let uki_cmdline = image
+            .sections
+            .iter()
+            .find(|s| s.name == ".cmdline")
+            .and_then(|s| s.data.as_deref())
+            .and_then(section_utf8_trimmed);
+
+        let mut addon_dirs = Vec::new();
+        addon_dirs.push("/loader/addons".to_string());
+        let (parent_dir, file_name) = eficore::zfs::split_parent(uri.path());
+        if let Some(extra_dir) = uki_addon_dir_name(file_name) {
+            addon_dirs.push(eficore::zfs::join_zfs_path(parent_dir, &extra_dir));
+        }
+
+        let mut addon_cmdlines = Vec::new();
+        let mut addon_initrds = Vec::new();
+        for dir in addon_dirs {
+            let mut names: Vec<String> = eficore::zfs::read_dir_optional(zpl, &dir)?
+                .into_iter()
+                .filter(|entry| {
+                    (entry.d_type == 8 || entry.d_type == 0) && is_addon_file_name(&entry.name)
+                })
+                .filter(|entry| {
+                    entry.d_type == 8
+                        || matches!(
+                            zpl.stat(entry.ino).map(|st| st.node_type),
+                            Ok(eficore::zfs::ZplNodeType::RegularFile)
+                        )
+                })
+                .map(|entry| entry.name)
+                .collect();
+            names.sort();
+
+            for name in names {
+                let addon_path = eficore::zfs::join_zfs_path(&dir, &name);
+                let addon_pe = eficore::zfs::read_pe_from_zpl(
+                    zpl,
+                    &addon_path,
+                    &[".cmdline", ".initrd"],
+                    MAX_ADDON_INITRD_SIZE,
+                )
+                .with_context(|| format!("unable to read ZFS UKI addon {}", addon_path))?;
+                if addon_pe.machine != PE_MACHINE {
+                    info!(
+                        "skipping UKI addon {} built for another architecture",
+                        addon_path
+                    );
+                    continue;
+                }
+                let addon_bytes = eficore::zfs::read_file_bytes(zpl, &addon_path)
+                    .with_context(|| format!("unable to read ZFS UKI addon {}", addon_path))?;
+                let addon_handle = ImageLoader::load(ImageLoadRequest::new(
+                    sprout_image,
+                    ImageSource::DataBuffer {
+                        path: None,
+                        buffer: &addon_bytes,
+                    },
+                ))
+                .with_context(|| format!("UKI addon {} failed verification", addon_path))?;
+                if let Err(err) = uefi::boot::unload_image(*addon_handle.handle()) {
+                    warn!("unable to unload verified addon {}: {}", addon_path, err);
+                }
+
+                if let Some(cmd) = addon_pe
+                    .sections
+                    .iter()
+                    .find(|s| s.name == ".cmdline")
+                    .and_then(|s| s.data.as_deref())
+                    .and_then(section_utf8_trimmed)
+                {
+                    addon_cmdlines.push(cmd);
+                }
+                if let Some(initrd_bytes) = addon_pe
+                    .sections
+                    .iter()
+                    .find(|s| s.name == ".initrd")
+                    .and_then(|s| s.data.as_ref())
+                    && !initrd_bytes.is_empty()
+                {
+                    addon_initrds.push(initrd_bytes.clone());
+                }
+            }
+        }
+
+        Ok(Some(UkiRuntimeExtras {
+            uki_cmdline,
+            addon_cmdlines,
+            addon_initrds,
+        }))
+    })
+}
+
 /// Executes the chainload action using the specified `configuration` inside the provided `context`.
 pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfiguration) -> Result<()> {
     // The initrd can be provided as either a single initrd or a chain, but not both.
@@ -300,19 +457,33 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
     // Retrieve the current image handle of sprout.
     let sprout_image = uefi::boot::image_handle();
 
-    // Resolve the path to the image to chainload.
-    let resolved = eficore::path::resolve_path(
-        Some(context.root().loaded_image_path()?),
-        context.stamp(&configuration.path),
-    )
-    .context("unable to resolve chainload path")?;
-
-    // Create a new image load request with the current image and the resolved path.
-    let request = ImageLoadRequest::new(sprout_image, ImageSource::ResolvedPath(&resolved));
-
-    // Load the image to chainload using the image loader support module.
-    // It will determine if the image needs to be loaded via the shim or can be loaded directly.
-    let image = ImageLoader::load(request)?;
+    // Stamp the target path and load either from read-only OpenZFS or from a UEFI filesystem.
+    let target_path = context.stamp(&configuration.path);
+    let (image, uki_extras) = if let Some(uri) = eficore::zfs::ZfsUri::parse(&target_path) {
+        let uri = uri.context("invalid ZFS chainload path")?;
+        if uri.is_root() {
+            bail!("chainload path '{}' does not name a file", target_path);
+        }
+        let image_bytes =
+            eficore::zfs::read_file(&uri).context("unable to read chainload image from ZFS")?;
+        let image = ImageLoader::load(ImageLoadRequest::new(
+            sprout_image,
+            ImageSource::DataBuffer {
+                path: None,
+                buffer: &image_bytes,
+            },
+        ))?;
+        let extras = inspect_uki_and_addons_zfs(sprout_image, &uri)?;
+        (image, extras)
+    } else {
+        let resolved =
+            eficore::path::resolve_path(Some(context.root().loaded_image_path()?), target_path)
+                .context("unable to resolve chainload path")?;
+        let request = ImageLoadRequest::new(sprout_image, ImageSource::ResolvedPath(&resolved));
+        let image = ImageLoader::load(request)?;
+        let extras = inspect_uki_and_addons(sprout_image, &resolved)?;
+        (image, extras)
+    };
 
     // Unload the image if an error occurs before it is started.
     let unload_guard = DropGuard::new(*image.handle(), |handle| {
@@ -323,9 +494,6 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
 
     // Stamp and combine the options to pass to the image.
     let explicit_options = combine_options(context.stamp_iter(configuration.options.iter()));
-
-    // Inspect UKI metadata/addons after ImageLoader::load verified the target image.
-    let uki_extras = inspect_uki_and_addons(sprout_image, &resolved)?;
 
     // Measure and assemble final load options (preserving exact `sprout: chainload options` PCR 12
     // digest when explicit options are configured, while passing UKI `.cmdline` + verified addons

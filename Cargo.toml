@@ -6,6 +6,7 @@ members = [
   "crates/eficore",
   "crates/bls",
   "crates/parsing",
+  "crates/zfs",
   "crates/test-payload",
 ]
 exclude = ["crates/nixos-tool"]
@@ -65,6 +66,11 @@ git = "https://github.com/tyler274/ElyMalloc.git"
 branch = "main3"
 default-features = false
 features = ["uefi"]
+
+[workspace.dependencies.moss-zfs]
+git = "https://github.com/tyler274/moss-kernel.git"
+branch = "master"
+default-features = false
 
 [workspace.dependencies.uefi]
 version = "0.42.0"

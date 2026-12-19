@@ -1,0 +1,22 @@
+# This crate explicitly does not have uefi/uefi-raw dependencies,
+# so that the contents can be unit-testable on non-UEFI target hosts.
+# Do not add uefi or uefi-raw as dependencies.
+[package]
+name = "edera-sprout-zfs"
+description = "Sprout read-only OpenZFS support backed by moss-zfs (UEFI-free)"
+license.workspace = true
+version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+moss-zfs.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "edera_sprout_zfs"
+path = "src/lib.rs"

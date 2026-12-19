@@ -15,6 +15,7 @@ PURE_SAFE_ROOTS=(
 	"build:crates/build/src/lib.rs"
 	"config:crates/config/src/lib.rs"
 	"parsing:crates/parsing/src/lib.rs"
+	"zfs:crates/zfs/src/lib.rs"
 	"nixos-tool:crates/nixos-tool/src/main.rs"
 )
 UEFI_CRATES=("boot" "eficore" "test-payload")
