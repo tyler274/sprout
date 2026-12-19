@@ -1,17 +1,29 @@
 <div align="center">
 
-![Sprout Logo](assets/logo-small.png)
-![Elysia Love Elf mark](assets/logo-elysia-love-elf.png)
+<img src="assets/logo-elysia-love-elf-large.png" alt="Sprout — Hi♪ Love Elf♥ emblem" width="260" />
 
 # Sprout
 
+**Hi♪ Love Elf♥ Fork — Programmable UEFI Secure Bootloader**
+
+[![Architecture](https://img.shields.io/badge/arch-x86__64%20%7C%20aarch64-f4a6c6?style=for-the-badge&labelColor=3d2142)](https://github.com/tyler274/sprout)
+[![Upstream](https://img.shields.io/badge/fork%20of-Edera%20Sprout-f5d69b?style=for-the-badge&labelColor=3d2142)](https://github.com/edera-dev/sprout)
+[![License](https://img.shields.io/badge/license-Apache%202.0-ffd9e8?style=for-the-badge&labelColor=3d2142)](LICENSE)
+
+<sub>**Elysian Systems Stack:** **Sprout** (Hi♪ Love Elf♥) · [moss](https://github.com/tyler274/moss-kernel) (Miss Pink Elf♪) · [ElyLD](https://github.com/tyler274/ElyLD) (Miss Pink Elf♪) · [ElyMalloc](https://github.com/tyler274/ElyMalloc) (Hi♪ Love Elf♥)</sub>
+
 </div>
+
+<p align="center">
+  <img src="assets/logo-small.png" alt="Original Edera Sprout logo" width="64" />
+</p>
+
 
 Sprout is a programmable UEFI bootloader written in Rust.
 
 It is in use at Edera today in development environments and is intended to ship to production soon.
 
-This repository is a fork of [Edera's Sprout](https://github.com/edera-dev/sprout). The product name stays **Sprout**, and the project remains Edera's Apache-2.0 bootloader. The extra mark is original Elysia (Honkai Impact 3rd) Love Elf branding for this fork: a heart, ribbon, cream, rose, and gold. It is not official miHoYo artwork. The graphical boot menu draws `assets/logo-elysia-love-elf.png`; the original sprout logos in `assets/` are unchanged.
+This repository is a fork of [Edera's Sprout](https://github.com/edera-dev/sprout). The product name stays **Sprout**, and the project remains Edera's Apache-2.0 bootloader. The extra emblem is original fan-inspired Elysia **Hi♪ Love Elf♥** artwork (*Honkai Impact 3rd* motif, not official HoYoverse assets) styled in pearlescent white, sakura pink, and champagne gold so it reads sharply on dark UEFI boot screens. The graphical boot menu draws `assets/logo-elysia-love-elf.png`; the original sprout logos in `assets/` are unchanged.
 
 The name "Sprout" is derived from our company name "Edera" which means "ivy."
 Given that Sprout is the first thing intended to start on an Edera system, the name was apt.
