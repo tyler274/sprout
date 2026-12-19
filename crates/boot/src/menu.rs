@@ -25,7 +25,7 @@ mod font;
 /// graphical: A menu drawn on the graphics output that is used with the keyboard, or the mouse if enabled.
 pub mod graphical;
 
-/// logo: The Sprout logo that the graphical menu draws in a corner.
+/// logo: The Love Elf mark that the graphical menu draws beside the Sprout name.
 mod logo;
 
 /// simple: A full-screen menu that selects entries with the arrow keys.

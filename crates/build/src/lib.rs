@@ -187,10 +187,11 @@ pub fn generate_sbat_module() {
     fs::write(&rs_file, sbat_rs).expect("unable to write sbat.generated.rs");
 }
 
-/// Generate a logo module from the Sprout logo in the assets directory of the workspace.
+/// Generate a logo module from the Love Elf mark in the assets directory of the workspace.
 /// The logo is shrunk by averaging blocks of pixels and is stored as RGBA with premultiplied
 /// alpha, which keeps the work done at boot to blending the pixels onto the framebuffer.
 /// The output is included by a generated logo.generated.rs file.
+/// The source image is 300x233 8-bit RGBA, the same size as `assets/logo-small.png`.
 #[cfg(not(target_os = "uefi"))]
 pub fn generate_logo_module() {
     use std::fs::File;
@@ -204,7 +205,9 @@ pub fn generate_logo_module() {
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"));
 
     // The logo is in the assets directory at the root of the workspace.
-    let logo_file = crate_root.join("../../assets/logo-small.png");
+    // The original Sprout mark stays in assets/logo-small.png; the graphical
+    // menu draws the Love Elf mark added by this fork.
+    let logo_file = crate_root.join("../../assets/logo-elysia-love-elf.png");
 
     // Notify Cargo that if the logo changes, we need to regenerate the logo files.
     println!(

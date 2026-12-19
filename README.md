@@ -1,6 +1,7 @@
 <div align="center">
 
 ![Sprout Logo](assets/logo-small.png)
+![Elysia Love Elf mark](assets/logo-elysia-love-elf.png)
 
 # Sprout
 
@@ -9,6 +10,8 @@
 Sprout is a programmable UEFI bootloader written in Rust.
 
 It is in use at Edera today in development environments and is intended to ship to production soon.
+
+This repository is a fork of [Edera's Sprout](https://github.com/edera-dev/sprout). The product name stays **Sprout**, and the project remains Edera's Apache-2.0 bootloader. The extra mark is original Elysia (Honkai Impact 3rd) Love Elf branding for this fork: a heart, ribbon, cream, rose, and gold. It is not official miHoYo artwork. The graphical boot menu draws `assets/logo-elysia-love-elf.png`; the original sprout logos in `assets/` are unchanged.
 
 The name "Sprout" is derived from our company name "Edera" which means "ivy."
 Given that Sprout is the first thing intended to start on an Edera system, the name was apt.
