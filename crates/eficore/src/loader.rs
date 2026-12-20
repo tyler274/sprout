@@ -34,7 +34,8 @@ pub fn read_nv_blocklist_min_epoch() -> Result<Option<u32>> {
     }
 }
 
-/// Persists `epoch` (`>= 1`) into `SproutDriverBlocklistMinEpoch` as a non-volatile EFI variable.
+/// Persists `epoch` (`>= 1`) into `SproutDriverBlocklistMinEpoch` as a boot-services-only
+/// non-volatile EFI variable (without `RUNTIME_ACCESS`).
 pub fn persist_nv_blocklist_min_epoch(epoch: u32) -> Result<()> {
     if epoch == 0 {
         bail!("refusing to persist zero driver blocklist NV epoch");
@@ -43,7 +44,7 @@ pub fn persist_nv_blocklist_min_epoch(epoch: u32) -> Result<()> {
     SPROUT_SECURITY_VARIABLES.set(
         DRIVER_BLOCKLIST_MIN_EPOCH_VAR,
         &encoded,
-        VariableClass::BootAndRuntimePersistent,
+        VariableClass::BootPersistent,
     )
 }
 

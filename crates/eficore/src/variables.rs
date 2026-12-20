@@ -14,6 +14,8 @@ use uefi_raw::table::runtime::{VariableAttributes, VariableVendor};
 pub enum VariableClass {
     /// The variable is available in Boot Services and Runtime Services and is not persistent.
     BootAndRuntimeTemporary,
+    /// The variable is available only in Boot Services and is persistent.
+    BootPersistent,
     /// The variable is available in Boot Services and Runtime Services and is persistent.
     BootAndRuntimePersistent,
 }
@@ -24,6 +26,9 @@ impl VariableClass {
         match self {
             VariableClass::BootAndRuntimeTemporary => {
                 VariableAttributes::BOOTSERVICE_ACCESS | VariableAttributes::RUNTIME_ACCESS
+            }
+            VariableClass::BootPersistent => {
+                VariableAttributes::BOOTSERVICE_ACCESS | VariableAttributes::NON_VOLATILE
             }
             VariableClass::BootAndRuntimePersistent => {
                 VariableAttributes::BOOTSERVICE_ACCESS
