@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Audits Sprout's Trusted Computing Base (TCB) and `#![forbid(unsafe_code)]` boundary:
-#   1. Verifies every pure-safe crate (`bls`, `build`, `config`, `parsing`, `nixos-tool`)
-#      declares `#![forbid(unsafe_code)]` in its crate root.
+#   1. Verifies every pure-safe crate (`bls`, `build`, `config`, `parsing`, `zfs`,
+#      `nixos-tool`, `boot` library, `eficore`) declares `#![forbid(unsafe_code)]` in its crate root.
 #   2. Verifies zero `unsafe` keywords exist in pure-safe crate sources (excluding text templates,
-#      comments, and string literals).
-#   3. Prints a LOC and `unsafe` token summary across pure-safe vs hardware UEFI crates.
+#      `boot`'s thin `main.rs`/`sbat.rs` entry trampoline, comments, and string literals).
+#   3. Verifies audited ABI crates (`eficore-abi`) deny `unsafe_op_in_unsafe_fn` and
+#      `clippy::undocumented_unsafe_blocks`.
+#   4. Prints a LOC and `unsafe` token summary across pure-safe vs hardware UEFI crates.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${0}")/.." && pwd)"
@@ -17,14 +19,29 @@ PURE_SAFE_ROOTS=(
 	"parsing:crates/parsing/src/lib.rs"
 	"zfs:crates/zfs/src/lib.rs"
 	"nixos-tool:crates/nixos-tool/src/main.rs"
+	"boot:crates/boot/src/lib.rs"
+	"eficore:crates/eficore/src/lib.rs"
 )
-UEFI_CRATES=("boot" "eficore" "test-payload")
+AUDITED_ABI_ROOTS=(
+	"eficore-abi:crates/eficore-abi/src/lib.rs"
+)
+UEFI_CRATES=("eficore-abi" "test-payload")
+BOOT_SHIM_FILES=("crates/boot/src/main.rs" "crates/boot/src/sbat.rs")
 
 for spec in "${PURE_SAFE_ROOTS[@]}"; do
 	crate="${spec%%:*}"
 	root="${spec#*:}"
 	if ! grep -Eq '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "${root}"; then
 		echo "ERROR: missing #![forbid(unsafe_code)] in ${root} (${crate})" >&2
+		exit 1
+	fi
+done
+
+for spec in "${AUDITED_ABI_ROOTS[@]}"; do
+	crate="${spec%%:*}"
+	root="${spec#*:}"
+	if ! grep -Eq '^[[:space:]]*#!\[deny\(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks\)\]' "${root}"; then
+		echo "ERROR: missing #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)] in ${root} (${crate})" >&2
 		exit 1
 	fi
 done
@@ -102,6 +119,7 @@ for spec in "${PURE_SAFE_ROOTS[@]}"; do
 	while IFS= read -r -d '' file; do
 		case "${file}" in
 		*.template.rs) continue ;;
+		crates/boot/src/main.rs | crates/boot/src/sbat.rs) continue ;;
 		esac
 		read -r u l <<<"$(scan_rs_file "${file}")"
 		if [ "${u}" -ne 0 ]; then
@@ -116,6 +134,20 @@ for spec in "${PURE_SAFE_ROOTS[@]}"; do
 	printf "  [forbid(unsafe_code)] %-14s files=%-3d loc=%-5d unsafe=%d\n" \
 		"${crate}" "${crate_files}" "${crate_loc}" "${crate_unsafe}"
 done
+
+shim_files=0
+shim_loc=0
+shim_unsafe=0
+for file in "${BOOT_SHIM_FILES[@]}"; do
+	read -r u l <<<"$(scan_rs_file "${file}")"
+	shim_files=$((shim_files + 1))
+	shim_loc=$((shim_loc + l))
+	shim_unsafe=$((shim_unsafe + u))
+done
+uefi_loc_total=$((uefi_loc_total + shim_loc))
+uefi_unsafe_total=$((uefi_unsafe_total + shim_unsafe))
+printf "  [hardware-uefi]       %-14s files=%-3d loc=%-5d unsafe=%d\n" \
+	"boot-entry" "${shim_files}" "${shim_loc}" "${shim_unsafe}"
 
 for crate in "${UEFI_CRATES[@]}"; do
 	crate_files=0
