@@ -24,7 +24,6 @@ use eficore::path::ResolvedPath;
 use eficore::platform::tpm::PlatformTpm;
 use eficore::secure::SecureBoot;
 use log::{info, warn};
-use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::file::{File, FileAttribute, FileInfo, FileMode, FileType};
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::{CString16, Handle, Status};
@@ -555,26 +554,9 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
             .context("unable to convert chainloader options to CString16")?,
     );
 
-    // Ensure the chainloader options limit is not exceeded.
+    // Ensure the chainloader options limit is not exceeded before loading initrds.
     if options.num_bytes() > u32::MAX as usize {
         bail!("chainloader options too large");
-    }
-
-    // Open the LoadedImage protocol of the image to chainload to pass the load options.
-    // This is done in a block to release the protocol before the image is started, as the
-    // image may itself need to open its LoadedImage protocol exclusively.
-    {
-        let mut loaded_image_protocol =
-            uefi::boot::open_protocol_exclusive::<LoadedImage>(*image.handle())
-                .context("unable to open loaded image protocol")?;
-
-        // SAFETY: option size is checked to validate it is safe to pass.
-        // Additionally, the pointer is allocated and retained on heap, which makes
-        // passing the `options` pointer safe to the next image.
-        unsafe {
-            loaded_image_protocol
-                .set_load_options(options.as_ptr() as *const u8, options.num_bytes() as u32);
-        }
     }
 
     // Stamp the initrd paths. A single linux-initrd is read the same way as a chain of one.
@@ -683,14 +665,10 @@ pub fn chainload(context: Rc<SproutContext>, configuration: &ChainloadConfigurat
     // Once started, the image is unloaded by the firmware when it exits.
     let image_handle = unload_guard.dismiss();
 
-    // Start the loaded image.
-    // This call might return, or it may pass full control to another image that will never return.
-    // Capture the result to ensure we can return an error if the image fails to start, but only
-    // after the optional initrd has been unregistered.
-    let result = uefi::boot::start_image(image_handle);
-
-    // Assert there was no error starting the image.
-    result.context("unable to start image")?;
+    // Install load options and start the loaded image synchronously so `options` remains
+    // valid for the entire execution window. This call might return, or pass control to
+    // another image that never returns.
+    eficore::loader::start_image_with_options(image_handle, &options)?;
 
     // Explicitly drop the options to clarify the lifetime.
     drop(options);

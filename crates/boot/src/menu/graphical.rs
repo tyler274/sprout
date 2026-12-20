@@ -113,10 +113,7 @@ struct Mouse {
 /// That one belongs to the console splitter, which combines every device and is never removed.
 /// Otherwise, the first device that has the protocol is used.
 fn open_pointer<P: ProtocolPointer + ?Sized>() -> Option<ScopedProtocol<P>> {
-    // SAFETY: The handle in the system table is either null or a valid handle.
-    let console = uefi::table::system_table_raw()
-        .and_then(|table| unsafe { Handle::from_ptr(table.as_ref().stdin_handle) });
-    console
+    eficore::handle::stdin_handle()
         .and_then(|handle| eficore::handle::open_shared::<P>(handle).ok())
         .or_else(|| {
             uefi::boot::get_handle_for_protocol::<P>()

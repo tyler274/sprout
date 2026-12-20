@@ -1,13 +1,11 @@
 use alloc::string::{String, ToString};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, bail};
 use core::cell::Cell;
-use core::ptr::null_mut;
 use edera_sprout_config::MenuStyle;
 use jaarg::{
     HelpWriter, HelpWriterContext, Opt, Opts, ParseControl, ParseResult, StandardFullHelpWriter,
 };
 use log::{info, warn};
-use uefi_raw::Status;
 
 /// Default configuration file path.
 const DEFAULT_CONFIG_PATH: &str = "\\sprout.toml";
@@ -52,8 +50,10 @@ impl Default for SproutOptions {
 /// The options parser mechanism for Sprout.
 impl SproutOptions {
     /// Produces [SproutOptions] from the arguments provided by the UEFI core.
+    /// Returns `Ok(None)` when the parser requests an early successful exit (e.g. `--help`),
+    /// allowing `efi_main` to unwind and drop RAII guards before returning `Status::SUCCESS`.
     /// Internally, we use the `jaarg` argument parser which has excellent no_std support.
-    pub fn parse() -> Result<Self> {
+    pub fn parse() -> Result<Option<Self>> {
         enum ArgID {
             Help,
             AutoConfigure,
@@ -168,12 +168,8 @@ impl SproutOptions {
             );
 
             match parsed {
-                ParseResult::ContinueSuccess => return Ok(result),
-                ParseResult::ExitSuccess => unsafe {
-                    uefi::boot::exit(uefi::boot::image_handle(), Status::SUCCESS, 0, null_mut())
-                        .context("unable to exit")?;
-                    return Err(anyhow!("unable to exit"));
-                },
+                ParseResult::ContinueSuccess => return Ok(Some(result)),
+                ParseResult::ExitSuccess => return Ok(None),
 
                 ParseResult::ExitError => {
                     // The parser stops at the argument it rejected, which makes it the last

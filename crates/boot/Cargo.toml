@@ -23,6 +23,11 @@ uefi-raw.workspace = true
 [build-dependencies]
 edera-sprout-build.path = "../build"
 
+[lib]
+name = "edera_sprout_boot"
+path = "src/lib.rs"
+test = false
+
 [[bin]]
 name = "sprout"
 path = "src/main.rs"

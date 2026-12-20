@@ -2,19 +2,15 @@ use crate::entries::BootableEntry;
 use crate::menu::basic::BasicMenu;
 use crate::menu::graphical::GraphicalMenu;
 use crate::menu::simple::SimpleMenu;
-use alloc::vec;
-use alloc::vec::Vec;
 use anyhow::{Context, Result};
 use core::time::Duration;
 use edera_sprout_config::{GraphicalMenuConfiguration, MenuStyle};
 use eficore::bootloader_interface::BootloaderInterface;
+use eficore::events::OwnedTimerEvent;
+pub use eficore::events::wait_for_events;
 use eficore::platform::timer::PlatformTimer;
 use log::warn;
-use uefi::Event;
-use uefi::ResultExt;
-use uefi::boot::TimerTrigger;
 use uefi::proto::console::text::{Input, Key};
-use uefi_raw::table::boot::{EventType, Tpl};
 
 /// basic: A menu that prints the entries and selects them by number.
 pub mod basic;
@@ -33,10 +29,6 @@ pub mod simple;
 
 /// How long a hidden menu waits for a key press before the default entry is booted.
 const HIDDEN_MENU_KEY_WAIT: Duration = Duration::from_millis(100);
-
-/// The longest duration a single timer is set for. This is well within the range of
-/// the 100ns units that timers are set in, and still over a century long.
-const MAX_TIMER_DURATION: Duration = Duration::from_secs(u32::MAX as u64);
 
 /// A boot menu that can be shown to select an entry to boot.
 pub trait BootMenu {
@@ -59,36 +51,27 @@ pub fn read_key(input: &mut Input, timeout: Option<Duration>) -> Result<Option<K
         .wait_for_key_event()
         .context("unable to acquire key event")?;
 
-    // Timer event for timeout.
-    // SAFETY: The timer event creation allocated a timer pointer on the UEFI heap.
-    // This is validated safe as long as we are in boot services.
-    let timer_event = unsafe {
-        uefi::boot::create_event_ex(EventType::TIMER, Tpl::CALLBACK, None, None, None)
-            .context("unable to create timer event")?
-    };
-
-    let events = vec![timer_event, key_event];
+    // Timer event for timeout, owned and closed by `OwnedTimerEvent`.
+    let timer = OwnedTimerEvent::new().context("unable to create timer event")?;
+    let events = [key_event];
 
     // Wait for a key until the timer triggers.
-    // Store the result so that we can free the timer event.
+    // Store the result so that we can close the timer event without masking a read error.
     let result = (|| {
-        // Set a timer to trigger after the specified duration.
-        // The timer is limited to what the firmware can represent, as a longer timeout
-        // can't be converted into a timer trigger.
         // Without a timeout, the timer is never set, so it never triggers.
         if let Some(timeout) = timeout {
-            let trigger = TimerTrigger::Relative(timeout.min(MAX_TIMER_DURATION));
-            uefi::boot::set_timer(&events[0], trigger).context("unable to set timeout timer")?;
+            timer
+                .set_relative(timeout)
+                .context("unable to set timeout timer")?;
         }
 
         loop {
-            // Wait for either the timer event or the key event to trigger.
-            let event = uefi::boot::wait_for_event(&events)
-                .discard_errdata()
-                .context("unable to wait for event")?;
-
-            // The first event is the timer event, so the timeout has passed.
-            if event == 0 {
+            // Wait for either the key event or the timer event to trigger.
+            if timer
+                .wait_any(&events)
+                .context("unable to wait for event")?
+                .is_none()
+            {
                 return Ok(None);
             }
 
@@ -100,70 +83,14 @@ pub fn read_key(input: &mut Input, timeout: Option<Duration>) -> Result<Option<K
         }
     })();
 
-    // Close the timer event that we acquired.
-    // We don't need to close the key event because it is owned globally.
-    // This should always be called in practice as events are not modified by wait_for_event.
-    if let Some(timer_event) = events.into_iter().next() {
-        // Store the result of the close event so we can determine if we can safely assert it.
-        let close_event_result =
-            uefi::boot::close_event(timer_event).context("unable to close timer event");
-        if result.is_err()
-            && let Err(ref close_event_error) = close_event_result
-        {
-            // Log a warning if we failed to close the timer event.
-            // This is done to ensure we don't mask the error from reading the key.
-            warn!("unable to close timer event: {}", close_event_error);
-        } else {
-            // If we reach here, we can safely assert that the close event succeeded without
-            // masking the error from reading the key.
-            close_event_result?;
-        }
-    }
-
-    result
-}
-
-/// Wait until one of `events` is signaled, giving up once `timeout` passes.
-/// If `timeout` is [None], this waits for an event indefinitely.
-/// Returns the index of the event that was signaled, or [None] if the timeout passed.
-pub fn wait_for_events(events: &[Event], timeout: Option<Duration>) -> Result<Option<usize>> {
-    // Timer event for timeout.
-    // SAFETY: The timer event creation allocated a timer pointer on the UEFI heap.
-    // This is validated safe as long as we are in boot services.
-    let timer_event = unsafe {
-        uefi::boot::create_event_ex(EventType::TIMER, Tpl::CALLBACK, None, None, None)
-            .context("unable to create timer event")?
-    };
-
-    // The timer is the last event so the indexes of the events that were passed are kept.
-    // The events are only borrowed, so the timer is the only one that is closed.
-    // SAFETY: The cloned event is only used to wait, and is not closed.
-    let mut all: Vec<Event> = events
-        .iter()
-        .map(|event| unsafe { event.unsafe_clone() })
-        .collect();
-    all.push(unsafe { timer_event.unsafe_clone() });
-
-    let result = (|| {
-        // Without a timeout, the timer is never set, so it never triggers.
-        if let Some(timeout) = timeout {
-            let trigger = TimerTrigger::Relative(timeout.min(MAX_TIMER_DURATION));
-            uefi::boot::set_timer(&timer_event, trigger).context("unable to set timeout timer")?;
-        }
-
-        let index = uefi::boot::wait_for_event(&all)
-            .discard_errdata()
-            .context("unable to wait for event")?;
-        Ok((index != events.len()).then_some(index))
-    })();
-
-    // Close the timer event that we acquired, without masking an error from waiting.
-    if let Err(error) = uefi::boot::close_event(timer_event) {
-        if result.is_err() {
-            warn!("unable to close timer event: {}", error);
-        } else {
-            return Err(error).context("unable to close timer event");
-        }
+    // Close the timer event that we acquired without masking an error from reading the key.
+    let close_event_result = timer.close().context("unable to close timer event");
+    if result.is_err()
+        && let Err(ref close_event_error) = close_event_result
+    {
+        warn!("unable to close timer event: {}", close_event_error);
+    } else {
+        close_event_result?;
     }
 
     result
