@@ -4,11 +4,68 @@ use crate::shim::hook::SecurityHook;
 use crate::shim::{ShimInput, ShimSupport};
 use alloc::format;
 use anyhow::{Context, Result, bail};
+use edera_sprout_bls::{DriverBlocklist, DriverMetadata};
 use log::warn;
+use sha2::{Digest, Sha256};
+use spin::Mutex;
 use uefi::Handle;
 use uefi_raw::Status;
 
 pub use eficore_abi::loader::start_image_with_options;
+
+/// Active signature-verified vulnerable driver blocklist enforced on every image load.
+static ACTIVE_DRIVER_BLOCKLIST: Mutex<Option<DriverBlocklist>> = Mutex::new(None);
+
+/// Verifies `signature`, checks monotonicity against both `stored_min_epoch` and any currently
+/// installed blocklist, and activates the parsed vulnerable driver blocklist.
+pub fn install_verified_driver_blocklist<F>(
+    raw: &[u8],
+    signature: &[u8],
+    stored_min_epoch: u32,
+    verify_sig: F,
+) -> Result<u32>
+where
+    F: FnOnce(&[u8], &[u8]) -> bool,
+{
+    let mut guard = ACTIVE_DRIVER_BLOCKLIST.lock();
+    let effective_floor = guard.as_ref().map_or(stored_min_epoch, |active| {
+        stored_min_epoch.max(active.list_epoch)
+    });
+    let parsed = DriverBlocklist::verify_and_parse(raw, signature, effective_floor, verify_sig)?;
+    let epoch = parsed.list_epoch;
+    *guard = Some(parsed);
+    Ok(epoch)
+}
+
+/// Checks full [`DriverMetadata`] against the active driver blocklist, failing closed with
+/// `Status::SECURITY_VIOLATION` on any revocation match.
+pub fn check_driver_metadata_against_active_blocklist(driver: &DriverMetadata<'_>) -> Result<()> {
+    let guard = ACTIVE_DRIVER_BLOCKLIST.lock();
+    let Some(list) = guard.as_ref() else {
+        return Ok(());
+    };
+    list.check_driver(driver).map_err(|rejection| {
+        anyhow::Error::from(uefi::Error::from(Status::SECURITY_VIOLATION)).context(format!(
+            "vulnerable driver blocklist rejected image: {:?}",
+            rejection
+        ))
+    })
+}
+
+/// Computes the SHA-256 digest of `buffer` and checks it against the active driver blocklist,
+/// failing closed with `Status::SECURITY_VIOLATION` on match.
+pub fn check_image_against_active_blocklist(buffer: &[u8]) -> Result<()> {
+    if ACTIVE_DRIVER_BLOCKLIST.lock().is_none() {
+        return Ok(());
+    }
+    let sha256: [u8; 32] = Sha256::digest(buffer).into();
+    check_driver_metadata_against_active_blocklist(&DriverMetadata {
+        sha256,
+        signer_serial: &[],
+        epoch: 0,
+        build_id: "",
+    })
+}
 
 /// Represents EFI image sources generically.
 pub mod source;
@@ -104,6 +161,9 @@ impl ImageLoader {
                     .context(format!("SBAT policy rejected image: {:#}", err))
             })?;
         }
+
+        // Enforce any installed signature-verified vulnerable driver blocklist before loading.
+        check_image_against_active_blocklist(buffer)?;
 
         if requires_security_hook {
             let installed = SecurityHook::install().context("unable to install security hook")?;

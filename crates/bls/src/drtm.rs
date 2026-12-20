@@ -17,6 +17,11 @@ pub const DRTM_PCR_MASK: u32 =
 pub const SKINIT_MAX_SLB_BYTES: u32 = 64 * 1024;
 /// Required physical alignment of the AMD SKINIT SLB base address (64 KiB).
 pub const SKINIT_SLB_ALIGNMENT: u64 = 64 * 1024;
+/// Exclusive upper bound for an AMD SKINIT SLB physical address (4 GiB).
+///
+/// Per AMD64 APM Vol 2 §15.27, `SKINIT` passes the 64 KiB-aligned SLB base
+/// physical address in 32-bit `EAX`, so the entire SLB must reside below 4 GiB.
+pub const SKINIT_MAX_SLB_END_PHYS: u64 = 1u64 << 32;
 
 /// Policy controlling pre-boot DMA protection (IOMMU / firmware DMA lock).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +118,8 @@ pub struct SlbMetadata {
 }
 
 impl SlbMetadata {
-    /// Validates SLB alignment, non-zero bounded size, and overflow-free end address.
+    /// Validates SLB alignment, non-zero bounded size, overflow-free end, and 32-bit `EAX`
+    /// (`< 4 GiB`) architectural addressability per AMD64 APM Vol 2 §15.27.
     pub fn validate(&self) -> bool {
         if self.size_bytes == 0 || self.size_bytes > SKINIT_MAX_SLB_BYTES {
             return false;
@@ -121,9 +127,10 @@ impl SlbMetadata {
         if self.base_phys == 0 || !self.base_phys.is_multiple_of(SKINIT_SLB_ALIGNMENT) {
             return false;
         }
-        self.base_phys
-            .checked_add(u64::from(self.size_bytes))
-            .is_some()
+        match self.base_phys.checked_add(u64::from(self.size_bytes)) {
+            Some(end) => end <= SKINIT_MAX_SLB_END_PHYS,
+            None => false,
+        }
     }
 }
 
@@ -368,6 +375,21 @@ mod tests {
             !SlbMetadata {
                 base_phys: u64::MAX - 0xffff,
                 size_bytes: 65536
+            }
+            .validate()
+        );
+        // Exactly reaching 4 GiB fits in 32-bit `EAX`; starting at or crossing 4 GiB must fail.
+        assert!(
+            SlbMetadata {
+                base_phys: SKINIT_MAX_SLB_END_PHYS - SKINIT_SLB_ALIGNMENT,
+                size_bytes: SKINIT_MAX_SLB_BYTES
+            }
+            .validate()
+        );
+        assert!(
+            !SlbMetadata {
+                base_phys: SKINIT_MAX_SLB_END_PHYS,
+                size_bytes: 4096
             }
             .validate()
         );

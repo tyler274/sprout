@@ -25,8 +25,8 @@ pub use driver_blocklist::{
 pub use drtm::{
     DRTM_PCR_MASK, DmaLockPolicy, DmaLockState, DrtmMeasurement, DrtmPolicy, DrtmState,
     DrtmUnavailableReason, HardwareCapabilities, PCR_DRTM_CONFIG, PCR_DRTM_EVENT_LOG,
-    PCR_DRTM_KERNEL, SKINIT_MAX_SLB_BYTES, SKINIT_SLB_ALIGNMENT, SecurityLaunchPlan, SlbMetadata,
-    evaluate_security_plan,
+    PCR_DRTM_KERNEL, SKINIT_MAX_SLB_BYTES, SKINIT_MAX_SLB_END_PHYS, SKINIT_SLB_ALIGNMENT,
+    SecurityLaunchPlan, SlbMetadata, evaluate_security_plan,
 };
 pub use loader_conf::{ConsoleMode, LoaderConf, LoaderTimeout, RebootOnError};
 pub use pe::{

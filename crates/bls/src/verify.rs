@@ -196,7 +196,8 @@ mod kani_proofs {
             assert!(
                 slb.base_phys
                     .checked_add(u64::from(slb.size_bytes))
-                    .is_some()
+                    .unwrap()
+                    <= crate::drtm::SKINIT_MAX_SLB_END_PHYS
             );
         }
     }

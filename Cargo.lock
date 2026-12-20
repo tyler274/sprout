@@ -127,6 +127,7 @@ dependencies = [
  "edera-sprout-eficore-abi",
  "edera-sprout-zfs",
  "log",
+ "sha2",
  "spin",
  "uefi",
  "uefi-raw",
