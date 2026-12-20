@@ -107,6 +107,7 @@ dependencies = [
 name = "edera-sprout-build"
 version = "0.0.31"
 dependencies = [
+ "philia093",
  "png",
 ]
 
@@ -114,6 +115,7 @@ dependencies = [
 name = "edera-sprout-config"
 version = "0.0.31"
 dependencies = [
+ "philia093",
  "serde",
 ]
 

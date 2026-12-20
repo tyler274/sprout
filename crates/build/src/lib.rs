@@ -3,6 +3,49 @@
 use std::path::PathBuf;
 use std::{env, fs};
 
+pub use philia093::{
+    BootHandoffContract, BootPoolKind, ContractError, DmaPolicy, DrtmPolicy, PHILIA_BOOT_NAME,
+    PHILIA_HANDOFF_MAGIC, PHILIA_HANDOFF_SCHEMA_VERSION, PHILIA_VERSION,
+};
+
+/// Validates a [`BootHandoffContract`] and formats a deterministic key=value metadata summary
+/// suitable for build diagnostics and installer manifests.
+pub fn format_handoff_metadata(contract: &BootHandoffContract) -> Result<String, ContractError> {
+    contract.validate()?;
+    let pool = match contract.boot_pool {
+        BootPoolKind::Fat32Esp => "fat32-esp",
+        BootPoolKind::ZfsBootPool => "zfs-boot-pool",
+    };
+    let dma = match contract.dma_policy {
+        DmaPolicy::Disabled => "disabled",
+        DmaPolicy::BestEffort => "best-effort",
+        DmaPolicy::Required => "required",
+    };
+    let drtm = match contract.drtm_policy {
+        DrtmPolicy::Disabled => "disabled",
+        DrtmPolicy::BestEffort => "best-effort",
+        DrtmPolicy::Required => "required",
+    };
+    Ok(format!(
+        "name={PHILIA_BOOT_NAME}\n\
+         version={}\n\
+         schema_version={}\n\
+         stage={}\n\
+         boot_pool={pool}\n\
+         dma_policy={dma}\n\
+         dma_locked={}\n\
+         drtm_policy={drtm}\n\
+         drtm_active={}\n\
+         tpm2_pcr_banks=0x{:08x}\n",
+        contract.version,
+        contract.schema_version,
+        contract.stage,
+        contract.dma_locked,
+        contract.drtm_active,
+        contract.tpm2_pcr_banks,
+    ))
+}
+
 /// Block size of the sbat section.
 const SBAT_BLOCK_SIZE: usize = 512;
 
@@ -409,5 +452,25 @@ mod tests {
         ] {
             check_sbat_valid_template(suffix, "0.0.31");
         }
+    }
+
+    #[test]
+    fn format_handoff_metadata_validates_and_emits_deterministic_fields() {
+        let mut contract = BootHandoffContract::new(BootPoolKind::ZfsBootPool);
+        contract.dma_policy = DmaPolicy::Required;
+        assert_eq!(
+            format_handoff_metadata(&contract),
+            Err(ContractError::DmaLockNotSatisfied)
+        );
+        contract.dma_locked = true;
+        contract.drtm_policy = DrtmPolicy::BestEffort;
+        contract.tpm2_pcr_banks = 0x0000_000f;
+        let rendered = format_handoff_metadata(&contract).expect("valid contract formats");
+        assert!(rendered.contains("name=PhiLia093\n"));
+        assert!(rendered.contains("boot_pool=zfs-boot-pool\n"));
+        assert!(rendered.contains("dma_policy=required\n"));
+        assert!(rendered.contains("dma_locked=true\n"));
+        assert!(rendered.contains("drtm_policy=best-effort\n"));
+        assert!(rendered.contains("tpm2_pcr_banks=0x0000000f\n"));
     }
 }

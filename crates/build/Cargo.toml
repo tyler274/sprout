@@ -11,6 +11,9 @@ edition.workspace = true
 name = "edera_sprout_build"
 path = "src/lib.rs"
 
+[dependencies]
+philia093.path = "../philia093"
+
 [lints]
 workspace = true
 

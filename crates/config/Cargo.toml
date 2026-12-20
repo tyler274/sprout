@@ -11,6 +11,9 @@ edition.workspace = true
 workspace = true
 default-features = false
 
+[dependencies.philia093]
+path = "../philia093"
+
 [lib]
 name = "edera_sprout_config"
 path = "src/lib.rs"

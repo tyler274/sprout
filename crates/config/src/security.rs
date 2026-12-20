@@ -14,6 +14,48 @@ pub enum SecurityPolicyMode {
     Required,
 }
 
+impl SecurityPolicyMode {
+    /// Converts this configuration mode into the [`philia093::DmaPolicy`] contract value.
+    #[must_use]
+    pub const fn to_dma_policy(self) -> philia093::DmaPolicy {
+        match self {
+            Self::Disabled => philia093::DmaPolicy::Disabled,
+            Self::BestEffort => philia093::DmaPolicy::BestEffort,
+            Self::Required => philia093::DmaPolicy::Required,
+        }
+    }
+
+    /// Converts this configuration mode into the [`philia093::DrtmPolicy`] contract value.
+    #[must_use]
+    pub const fn to_drtm_policy(self) -> philia093::DrtmPolicy {
+        match self {
+            Self::Disabled => philia093::DrtmPolicy::Disabled,
+            Self::BestEffort => philia093::DrtmPolicy::BestEffort,
+            Self::Required => philia093::DrtmPolicy::Required,
+        }
+    }
+
+    /// Converts a [`philia093::DmaPolicy`] contract value into a configuration mode.
+    #[must_use]
+    pub const fn from_dma_policy(policy: philia093::DmaPolicy) -> Self {
+        match policy {
+            philia093::DmaPolicy::Disabled => Self::Disabled,
+            philia093::DmaPolicy::BestEffort => Self::BestEffort,
+            philia093::DmaPolicy::Required => Self::Required,
+        }
+    }
+
+    /// Converts a [`philia093::DrtmPolicy`] contract value into a configuration mode.
+    #[must_use]
+    pub const fn from_drtm_policy(policy: philia093::DrtmPolicy) -> Self {
+        match policy {
+            philia093::DrtmPolicy::Disabled => Self::Disabled,
+            philia093::DrtmPolicy::BestEffort => Self::BestEffort,
+            philia093::DrtmPolicy::Required => Self::Required,
+        }
+    }
+}
+
 /// Declarative pre-boot security settings controlling signed driver blocklist loading,
 /// pre-boot DMA locking, and AMD SKINIT DRTM policy evaluation.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -35,6 +77,25 @@ pub struct SecurityConfiguration {
     /// Policy controlling AMD SKINIT Dynamic Root of Trust for Measurement (DRTM).
     #[serde(default, rename = "drtm-policy")]
     pub drtm_policy: SecurityPolicyMode,
+}
+
+impl SecurityConfiguration {
+    /// Builds a [`philia093::BootHandoffContract`] populated with the requested DMA and DRTM
+    /// policies for `boot_pool`.
+    ///
+    /// Runtime confirmation flags (`dma_locked` and `drtm_active`) remain `false` so callers must
+    /// explicitly record observed firmware state before [`philia093::BootHandoffContract::validate`]
+    /// succeeds for `Required` policies.
+    #[must_use]
+    pub fn to_handoff_contract(
+        &self,
+        boot_pool: philia093::BootPoolKind,
+    ) -> philia093::BootHandoffContract {
+        let mut contract = philia093::BootHandoffContract::new(boot_pool);
+        contract.dma_policy = self.dma_lock_policy.to_dma_policy();
+        contract.drtm_policy = self.drtm_policy.to_drtm_policy();
+        contract
+    }
 }
 
 fn default_min_epoch() -> u32 {
@@ -147,5 +208,46 @@ mod tests {
         let items: &[(&str, TestValue<'_>)] = &[("drtm-policy", TestValue::Str("always"))];
         let map = MapDeserializer::<_, Error>::new(items.iter().copied());
         assert!(SecurityConfiguration::deserialize(map).is_err());
+    }
+
+    #[test]
+    fn policy_mode_round_trips_with_philia093() {
+        for mode in [
+            SecurityPolicyMode::Disabled,
+            SecurityPolicyMode::BestEffort,
+            SecurityPolicyMode::Required,
+        ] {
+            assert_eq!(
+                SecurityPolicyMode::from_dma_policy(mode.to_dma_policy()),
+                mode
+            );
+            assert_eq!(
+                SecurityPolicyMode::from_drtm_policy(mode.to_drtm_policy()),
+                mode
+            );
+        }
+    }
+
+    #[test]
+    fn handoff_contract_fails_closed_until_runtime_flags_confirm() {
+        let cfg = SecurityConfiguration {
+            dma_lock_policy: SecurityPolicyMode::Required,
+            drtm_policy: SecurityPolicyMode::Required,
+            ..SecurityConfiguration::default()
+        };
+        let mut contract = cfg.to_handoff_contract(philia093::BootPoolKind::ZfsBootPool);
+        assert_eq!(contract.dma_policy, philia093::DmaPolicy::Required);
+        assert_eq!(contract.drtm_policy, philia093::DrtmPolicy::Required);
+        assert_eq!(
+            contract.validate(),
+            Err(philia093::ContractError::DmaLockNotSatisfied)
+        );
+        contract.dma_locked = true;
+        assert_eq!(
+            contract.validate(),
+            Err(philia093::ContractError::DrtmNotSatisfied)
+        );
+        contract.drtm_active = true;
+        assert_eq!(contract.validate(), Ok(()));
     }
 }

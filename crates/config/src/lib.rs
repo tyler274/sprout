@@ -208,6 +208,21 @@ pub fn latest_version() -> u32 {
     LATEST_VERSION
 }
 
+impl RootConfiguration {
+    /// Builds a [`philia093::BootHandoffContract`] from this configuration, selecting
+    /// [`philia093::BootPoolKind::ZfsBootPool`] when `zfs` is configured and
+    /// [`philia093::BootPoolKind::Fat32Esp`] otherwise.
+    #[must_use]
+    pub fn to_handoff_contract(&self) -> philia093::BootHandoffContract {
+        let boot_pool = if self.zfs.is_some() {
+            philia093::BootPoolKind::ZfsBootPool
+        } else {
+            philia093::BootPoolKind::Fat32Esp
+        };
+        self.security.to_handoff_contract(boot_pool)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +296,29 @@ mod tests {
     #[test]
     fn default_menu_timeout_is_not_zero() {
         assert_ne!(DEFAULT_MENU_TIMEOUT_SECONDS, 0);
+    }
+
+    #[test]
+    fn root_configuration_builds_philia093_handoff_contract() {
+        let default_contract = RootConfiguration::default().to_handoff_contract();
+        assert_eq!(
+            default_contract.boot_pool,
+            philia093::BootPoolKind::Fat32Esp
+        );
+        assert_eq!(default_contract.validate(), Ok(()));
+
+        let zfs_cfg = RootConfiguration {
+            zfs: Some(ZfsBootConfiguration {
+                pool: String::from("bpool"),
+                dataset: None,
+                snapshot: None,
+                fallback: None,
+                auto_entries: true,
+            }),
+            ..RootConfiguration::default()
+        };
+        let zfs_contract = zfs_cfg.to_handoff_contract();
+        assert_eq!(zfs_contract.boot_pool, philia093::BootPoolKind::ZfsBootPool);
+        assert_eq!(zfs_contract.validate(), Ok(()));
     }
 }
