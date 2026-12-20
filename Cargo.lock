@@ -97,6 +97,7 @@ dependencies = [
  "edera-sprout-parsing",
  "jaarg",
  "log",
+ "philia093",
  "serde_ignored",
  "toml",
  "uefi",

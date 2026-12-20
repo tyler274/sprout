@@ -94,6 +94,7 @@ impl SecurityConfiguration {
         let mut contract = philia093::BootHandoffContract::new(boot_pool);
         contract.dma_policy = self.dma_lock_policy.to_dma_policy();
         contract.drtm_policy = self.drtm_policy.to_drtm_policy();
+        contract.driver_blocklist_required = self.driver_blocklist_required;
         contract
     }
 }
@@ -248,6 +249,24 @@ mod tests {
             Err(philia093::ContractError::DrtmNotSatisfied)
         );
         contract.drtm_active = true;
+        assert_eq!(
+            contract.validate(),
+            Err(philia093::ContractError::InvalidSlbRange)
+        );
+        assert_eq!(contract.record_slb(0x0010_0000, 32 * 1024), Ok(()));
         assert_eq!(contract.validate(), Ok(()));
+
+        let mut vdb_cfg = cfg;
+        vdb_cfg.driver_blocklist_required = true;
+        let mut vdb_contract = vdb_cfg.to_handoff_contract(philia093::BootPoolKind::Fat32Esp);
+        vdb_contract.dma_locked = true;
+        vdb_contract.drtm_active = true;
+        assert_eq!(vdb_contract.record_slb(0x0010_0000, 32 * 1024), Ok(()));
+        assert_eq!(
+            vdb_contract.validate(),
+            Err(philia093::ContractError::DriverBlocklistNotLoaded)
+        );
+        vdb_contract.record_driver_blocklist(true, Some(3));
+        assert_eq!(vdb_contract.validate(), Ok(()));
     }
 }

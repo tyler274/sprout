@@ -22,6 +22,31 @@ pub const PHILIA_HANDOFF_MAGIC: [u8; 8] = *b"PL093HND";
 /// Current schema version of [`BootHandoffContract`].
 pub const PHILIA_HANDOFF_SCHEMA_VERSION: u16 = 1;
 
+/// AMD SKINIT architectural maximum Secure Loader Block (SLB) size (64 KiB).
+pub const SKINIT_MAX_SLB_BYTES: u32 = 64 * 1024;
+
+/// Required physical alignment of the AMD SKINIT SLB base address (64 KiB).
+pub const SKINIT_SLB_ALIGNMENT: u64 = 64 * 1024;
+
+/// Exclusive upper bound for an AMD SKINIT SLB physical address (4 GiB).
+pub const SKINIT_MAX_SLB_END_PHYS: u64 = 1u64 << 32;
+
+/// Validates an AMD SKINIT SLB physical address range (`base_phys`, `size_bytes`):
+/// non-zero 64 KiB-aligned base, size in `1..=65536`, overflow-free end `<= 4 GiB`.
+#[must_use]
+pub const fn validate_slb_range(base_phys: u64, size_bytes: u32) -> bool {
+    if size_bytes == 0 || size_bytes > SKINIT_MAX_SLB_BYTES {
+        return false;
+    }
+    if base_phys == 0 || !base_phys.is_multiple_of(SKINIT_SLB_ALIGNMENT) {
+        return false;
+    }
+    match base_phys.checked_add(size_bytes as u64) {
+        Some(end) => end <= SKINIT_MAX_SLB_END_PHYS,
+        None => false,
+    }
+}
+
 /// Semantic version descriptor for PhiLia093 releases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhiliaVersion {
@@ -232,6 +257,10 @@ pub enum ContractError {
     DmaLockNotSatisfied,
     /// Required DRTM policy was requested without active DRTM confirmation.
     DrtmNotSatisfied,
+    /// SKINIT SLB range is missing, misaligned, exceeds 64 KiB, or crosses 4 GiB.
+    InvalidSlbRange,
+    /// Required signed `.vdb` driver blocklist was not loaded and verified.
+    DriverBlocklistNotLoaded,
     /// Contract claims a stage earlier than [`BootStage::Handoff`].
     IncompleteStage {
         /// Stage recorded in the contract.
@@ -266,6 +295,16 @@ pub struct BootHandoffContract {
     pub boot_pool: BootPoolKind,
     /// Active TPM 2.0 PCR bank bitmask (`0` when absent).
     pub tpm2_pcr_banks: u32,
+    /// Physical base address of the AMD SKINIT SLB (`0` when absent).
+    pub slb_base_phys: u64,
+    /// Size of the AMD SKINIT SLB in bytes (`0` when absent).
+    pub slb_size_bytes: u32,
+    /// Whether policy requires a verified signed `.vdb` driver blocklist.
+    pub driver_blocklist_required: bool,
+    /// Whether a verified signed `.vdb` driver blocklist was loaded.
+    pub driver_blocklist_loaded: bool,
+    /// Anti-rollback epoch of the loaded `.vdb` driver blocklist (`0` when unloaded).
+    pub driver_blocklist_epoch: u32,
 }
 
 impl BootHandoffContract {
@@ -284,11 +323,45 @@ impl BootHandoffContract {
             drtm_active: false,
             boot_pool,
             tpm2_pcr_banks: 0,
+            slb_base_phys: 0,
+            slb_size_bytes: 0,
+            driver_blocklist_required: false,
+            driver_blocklist_loaded: false,
+            driver_blocklist_epoch: 0,
         }
     }
 
+    /// Records verified `.vdb` driver blocklist policy and load status.
+    pub const fn record_driver_blocklist(&mut self, required: bool, loaded_epoch: Option<u32>) {
+        self.driver_blocklist_required = required;
+        match loaded_epoch {
+            Some(epoch) => {
+                self.driver_blocklist_loaded = true;
+                self.driver_blocklist_epoch = epoch;
+            }
+            None => {
+                self.driver_blocklist_loaded = false;
+                self.driver_blocklist_epoch = 0;
+            }
+        }
+    }
+
+    /// Validates and records an AMD SKINIT SLB physical address range.
+    pub const fn record_slb(
+        &mut self,
+        base_phys: u64,
+        size_bytes: u32,
+    ) -> Result<(), ContractError> {
+        if !validate_slb_range(base_phys, size_bytes) {
+            return Err(ContractError::InvalidSlbRange);
+        }
+        self.slb_base_phys = base_phys;
+        self.slb_size_bytes = size_bytes;
+        Ok(())
+    }
+
     /// Validates header integrity, version compatibility, stage completion, and
-    /// fail-closed DMA/DRTM policy satisfaction.
+    /// fail-closed DMA/DRTM, SLB `< 4 GiB`, and `.vdb` driver blocklist invariants.
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.magic != PHILIA_HANDOFF_MAGIC {
             return Err(ContractError::InvalidMagic);
@@ -309,6 +382,15 @@ impl BootHandoffContract {
         }
         if self.drtm_policy == DrtmPolicy::Required && !self.drtm_active {
             return Err(ContractError::DrtmNotSatisfied);
+        }
+        let has_slb = self.slb_base_phys != 0 || self.slb_size_bytes != 0;
+        if (self.drtm_active || has_slb)
+            && !validate_slb_range(self.slb_base_phys, self.slb_size_bytes)
+        {
+            return Err(ContractError::InvalidSlbRange);
+        }
+        if self.driver_blocklist_required && !self.driver_blocklist_loaded {
+            return Err(ContractError::DriverBlocklistNotLoaded);
         }
         Ok(())
     }
@@ -438,6 +520,22 @@ mod tests {
         drtm_req.drtm_policy = DrtmPolicy::Required;
         assert_eq!(drtm_req.validate(), Err(ContractError::DrtmNotSatisfied));
         drtm_req.drtm_active = true;
+        assert_eq!(drtm_req.validate(), Err(ContractError::InvalidSlbRange));
+        assert_eq!(
+            drtm_req.record_slb(0xFFFF_8000, SKINIT_MAX_SLB_BYTES),
+            Err(ContractError::InvalidSlbRange)
+        );
+        assert_eq!(drtm_req.record_slb(0x0010_0000, 32 * 1024), Ok(()));
+        assert_eq!(drtm_req.validate(), Ok(()));
+
+        drtm_req.record_driver_blocklist(true, None);
+        assert_eq!(
+            drtm_req.validate(),
+            Err(ContractError::DriverBlocklistNotLoaded)
+        );
+        drtm_req.record_driver_blocklist(true, Some(7));
+        assert!(drtm_req.driver_blocklist_loaded);
+        assert_eq!(drtm_req.driver_blocklist_epoch, 7);
         assert_eq!(drtm_req.validate(), Ok(()));
     }
 
@@ -448,5 +546,61 @@ mod tests {
         assert_eq!(contract.dma_policy, DmaPolicy::Disabled);
         assert_eq!(contract.drtm_policy, DrtmPolicy::Disabled);
         assert_eq!(contract.validate(), Ok(()));
+    }
+
+    #[test]
+    fn slb_range_enforces_alignment_size_and_4gib_cap() {
+        assert!(validate_slb_range(0x0010_0000, 1));
+        assert!(validate_slb_range(0xFFFF_0000, SKINIT_MAX_SLB_BYTES));
+        assert!(!validate_slb_range(0, 4096));
+        assert!(!validate_slb_range(0x0010_0001, 4096));
+        assert!(!validate_slb_range(0x0010_0000, 0));
+        assert!(!validate_slb_range(0x0010_0000, SKINIT_MAX_SLB_BYTES + 1));
+        assert!(!validate_slb_range(1u64 << 32, 4096));
+        assert!(!validate_slb_range(u64::MAX - 0xFFF, SKINIT_MAX_SLB_BYTES));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_slb_range_under_4gib_and_aligned() {
+        let base_phys: u64 = kani::any();
+        let size_bytes: u32 = kani::any();
+        if validate_slb_range(base_phys, size_bytes) {
+            assert!(base_phys != 0);
+            assert!(base_phys % SKINIT_SLB_ALIGNMENT == 0);
+            assert!(size_bytes > 0 && size_bytes <= SKINIT_MAX_SLB_BYTES);
+            let end = base_phys.checked_add(size_bytes as u64).unwrap();
+            assert!(end <= SKINIT_MAX_SLB_END_PHYS);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_handoff_contract_fail_closed_policies() {
+        let dma_locked: bool = kani::any();
+        let drtm_active: bool = kani::any();
+        let vdb_loaded: bool = kani::any();
+        let slb_base: u64 = kani::any();
+        let slb_size: u32 = kani::any();
+
+        let mut contract = BootHandoffContract::new(BootPoolKind::ZfsBootPool);
+        contract.dma_policy = DmaPolicy::Required;
+        contract.dma_locked = dma_locked;
+        contract.drtm_policy = DrtmPolicy::Required;
+        contract.drtm_active = drtm_active;
+        contract.slb_base_phys = slb_base;
+        contract.slb_size_bytes = slb_size;
+        contract.driver_blocklist_required = true;
+        contract.driver_blocklist_loaded = vdb_loaded;
+
+        if contract.validate().is_ok() {
+            assert!(dma_locked);
+            assert!(drtm_active);
+            assert!(vdb_loaded);
+            assert!(validate_slb_range(slb_base, slb_size));
+        }
     }
 }

@@ -188,28 +188,52 @@ fn register_zfs_bls_generator(
     );
 }
 
-/// Evaluates configured pre-boot DMA-lock and AMD SKINIT DRTM policies.
+/// Maps `eficore::secure::SecureBootMode` to the canonical `philia093::SecureBootMode`.
+const fn map_secure_boot_mode(mode: eficore::secure::SecureBootMode) -> philia093::SecureBootMode {
+    match mode {
+        eficore::secure::SecureBootMode::Disabled => philia093::SecureBootMode::Disabled,
+        eficore::secure::SecureBootMode::Setup => philia093::SecureBootMode::Setup,
+        eficore::secure::SecureBootMode::Audit => philia093::SecureBootMode::Audit,
+        eficore::secure::SecureBootMode::User => philia093::SecureBootMode::UserEnforcing,
+        eficore::secure::SecureBootMode::Deployed => philia093::SecureBootMode::DeployedEnforcing,
+    }
+}
+
+/// Evaluates configured pre-boot DMA-lock and AMD SKINIT DRTM policies and records the
+/// observed outcome into `handoff`.
 ///
 /// Live ACPI `IVRS`/`DMAR`, firmware DMA-lock, and CPUID `SKINIT` probes are not yet wired into
 /// UEFI boot code, so those capability flags report `false` honestly: `best-effort` logs explicit
 /// degradation and continues, while `required` fails closed.
-fn configure_core_isolation(config: &RootConfiguration, active_pcr_banks: u32) -> Result<()> {
-    use edera_sprout_bls::{DmaLockPolicy, DrtmPolicy, HardwareCapabilities};
-    use edera_sprout_config::security::SecurityPolicyMode;
-
-    let map_dma = |mode: SecurityPolicyMode| match mode {
-        SecurityPolicyMode::Disabled => DmaLockPolicy::Disabled,
-        SecurityPolicyMode::BestEffort => DmaLockPolicy::BestEffort,
-        SecurityPolicyMode::Required => DmaLockPolicy::Required,
-    };
-    let map_drtm = |mode: SecurityPolicyMode| match mode {
-        SecurityPolicyMode::Disabled => DrtmPolicy::Disabled,
-        SecurityPolicyMode::BestEffort => DrtmPolicy::BestEffort,
-        SecurityPolicyMode::Required => DrtmPolicy::Required,
+fn configure_core_isolation(
+    config: &RootConfiguration,
+    active_pcr_banks: u32,
+    handoff: &mut philia093::BootHandoffContract,
+) -> Result<()> {
+    use edera_sprout_bls::{
+        DmaLockPolicy, DmaLockState, DrtmPolicy, DrtmState, HardwareCapabilities,
     };
 
-    let dma_policy = map_dma(config.security.dma_lock_policy);
-    let drtm_policy = map_drtm(config.security.drtm_policy);
+    let map_dma = |policy: philia093::DmaPolicy| match policy {
+        philia093::DmaPolicy::Disabled => DmaLockPolicy::Disabled,
+        philia093::DmaPolicy::BestEffort => DmaLockPolicy::BestEffort,
+        philia093::DmaPolicy::Required => DmaLockPolicy::Required,
+    };
+    let map_drtm = |policy: philia093::DrtmPolicy| match policy {
+        philia093::DrtmPolicy::Disabled => DrtmPolicy::Disabled,
+        philia093::DrtmPolicy::BestEffort => DrtmPolicy::BestEffort,
+        philia093::DrtmPolicy::Required => DrtmPolicy::Required,
+    };
+
+    handoff.stage = philia093::BootStage::CoreIsolation;
+    handoff.dma_policy = config.security.dma_lock_policy.to_dma_policy();
+    handoff.drtm_policy = config.security.drtm_policy.to_drtm_policy();
+    handoff.dma_locked = false;
+    handoff.drtm_active = false;
+    handoff.tpm2_pcr_banks = active_pcr_banks;
+
+    let dma_policy = map_dma(handoff.dma_policy);
+    let drtm_policy = map_drtm(handoff.drtm_policy);
     if dma_policy == DmaLockPolicy::Disabled && drtm_policy == DrtmPolicy::Disabled {
         return Ok(());
     }
@@ -221,7 +245,17 @@ fn configure_core_isolation(config: &RootConfiguration, active_pcr_banks: u32) -
         tpm2_present: active_pcr_banks != 0,
         tpm2_drtm_pcrs_available: false,
     };
-    let plan = edera_sprout_bls::evaluate_security_plan(dma_policy, drtm_policy, caps, None);
+    let slb: Option<edera_sprout_bls::SlbMetadata> = None;
+    let plan = edera_sprout_bls::evaluate_security_plan(dma_policy, drtm_policy, caps, slb);
+    handoff.dma_locked = plan.dma_state == DmaLockState::Locked;
+    handoff.drtm_active = matches!(plan.drtm_state, DrtmState::Ready { .. });
+    if handoff.drtm_active
+        && let Some(meta) = slb
+    {
+        handoff
+            .record_slb(meta.base_phys, meta.size_bytes)
+            .map_err(|err| anyhow::anyhow!("invalid SKINIT SLB range: {:?}", err))?;
+    }
     info!(
         "core isolation: dma_lock={:?} (iommu_dma_remap={}, preboot_dma_lock={}), \
          drtm={:?} (amd_skinit={}, tpm2_present={}, tpm2_drtm_pcrs={})",
@@ -243,15 +277,18 @@ fn configure_core_isolation(config: &RootConfiguration, active_pcr_banks: u32) -
     Ok(())
 }
 
-/// Loads and activates the optional Authenticode-signed `.vdb` vulnerable driver blocklist.
+/// Loads and activates the optional Authenticode-signed `.vdb` vulnerable driver blocklist,
+/// recording verification status into `handoff`.
 ///
 /// Fails closed when `[security].driver-blocklist-required = true` and the path is unset,
 /// unreadable, unverifiable, missing `.vdb`, malformed, or violates `driver-blocklist-min-epoch`.
 fn configure_driver_blocklist(
     config: &RootConfiguration,
     loaded_image_path: &uefi::proto::device_path::DevicePath,
+    handoff: &mut philia093::BootHandoffContract,
 ) -> Result<()> {
     let sec = &config.security;
+    handoff.record_driver_blocklist(sec.driver_blocklist_required, None);
     let Some(path) = sec.driver_blocklist.as_deref() else {
         if sec.driver_blocklist_required {
             bail!(
@@ -307,6 +344,7 @@ fn configure_driver_blocklist(
 
     match result {
         Ok((epoch, ratcheted)) => {
+            handoff.record_driver_blocklist(sec.driver_blocklist_required, Some(epoch));
             if let Some(new_floor) = ratcheted {
                 info!(
                     "loaded verified driver blocklist '{}' (epoch={}, nv_epoch_ratcheted={})",
@@ -329,9 +367,15 @@ fn configure_driver_blocklist(
 }
 
 /// Resolves the optional `[zfs]` boot-pool source after UEFI drivers have loaded, exposing
-/// `$zfs-root` and registering a read-only BLS generator unless disabled or already declared.
-fn configure_zfs_boot(config: &mut RootConfiguration) -> Result<()> {
+/// `$zfs-root`, updating `handoff.boot_pool`, and registering a read-only BLS generator unless
+/// disabled or already declared.
+fn configure_zfs_boot(
+    config: &mut RootConfiguration,
+    handoff: &mut philia093::BootHandoffContract,
+) -> Result<()> {
+    handoff.stage = philia093::BootStage::PoolResolve;
     let Some(zfs_cfg) = config.zfs.clone() else {
+        handoff.boot_pool = philia093::BootPoolKind::Fat32Esp;
         return Ok(());
     };
 
@@ -341,6 +385,7 @@ fn configure_zfs_boot(config: &mut RootConfiguration) -> Result<()> {
         zfs_cfg.snapshot.as_deref(),
     ) {
         Ok(zfs_root) => {
+            handoff.boot_pool = philia093::BootPoolKind::ZfsBootPool;
             info!("ZFS boot root resolved: {}", zfs_root);
             config
                 .values
@@ -363,6 +408,7 @@ fn configure_zfs_boot(config: &mut RootConfiguration) -> Result<()> {
         }
         Err(error) => {
             if let Some(fallback) = zfs_cfg.fallback {
+                handoff.boot_pool = philia093::BootPoolKind::Fat32Esp;
                 warn!(
                     "unable to open ZFS boot source ({:#}); falling back to {}",
                     error, fallback
@@ -531,17 +577,24 @@ fn run(sbat_bytes: &[u8], reboot_on_error: &mut bool) -> Result<()> {
     // Execute the early phase.
     phase(context.clone(), &config.phases.early).context("unable to execute early phase")?;
 
+    // Initialize the canonical PhiLia093 handoff contract with observed firmware posture.
+    let mut handoff = philia093::BootHandoffContract::new(philia093::BootPoolKind::Fat32Esp);
+    handoff.stage = philia093::BootStage::EarlyInit;
+    handoff.secure_boot = map_secure_boot_mode(secure_boot_mode);
+    handoff.tpm2_pcr_banks = active_pcr_banks;
+
     // Evaluate optional pre-boot DMA-lock and AMD SKINIT DRTM policies before loading drivers.
-    configure_core_isolation(&config, active_pcr_banks)?;
+    configure_core_isolation(&config, active_pcr_banks, &mut handoff)?;
 
     // Load the optional signed driver blocklist before loading any configured EFI drivers.
-    configure_driver_blocklist(&config, context.root().loaded_image_path()?)?;
+    configure_driver_blocklist(&config, context.root().loaded_image_path()?, &mut handoff)?;
 
     // Load all configured drivers.
+    handoff.stage = philia093::BootStage::DriverLoad;
     drivers::load(context.clone(), &config.drivers).context("unable to load drivers")?;
 
     // Resolve the optional read-only OpenZFS boot-pool source after drivers are loaded.
-    configure_zfs_boot(&mut config)?;
+    configure_zfs_boot(&mut config, &mut handoff)?;
 
     // If --autoconfigure is specified or the loaded configuration has autoconfigure enabled,
     // trigger the autoconfiguration mechanism.
@@ -1088,6 +1141,32 @@ fn run(sbat_bytes: &[u8], reboot_on_error: &mut bool) -> Result<()> {
         *reboot_on_error = loader_conf
             .reboot_on_error
             .should_reboot(consumed_tries_left);
+
+        // Finalize and fail-closed validate the canonical PhiLia093 handoff contract before
+        // executing entry actions.
+        handoff.stage = philia093::BootStage::Handoff;
+        handoff
+            .validate()
+            .map_err(|err| anyhow::anyhow!("philia093 handoff contract invalid: {:?}", err))?;
+        info!(
+            "philia093 handoff: version={} stage={} boot_pool={:?} secure_boot={:?} \
+             dma={:?}(locked={}) drtm={:?}(active={}, slb=0x{:x}+{}) \
+             vdb=(req={}, loaded={}, epoch={}) tpm2_pcr_banks=0x{:08x}",
+            handoff.version,
+            handoff.stage,
+            handoff.boot_pool,
+            handoff.secure_boot,
+            handoff.dma_policy,
+            handoff.dma_locked,
+            handoff.drtm_policy,
+            handoff.drtm_active,
+            handoff.slb_base_phys,
+            handoff.slb_size_bytes,
+            handoff.driver_blocklist_required,
+            handoff.driver_blocklist_loaded,
+            handoff.driver_blocklist_epoch,
+            handoff.tpm2_pcr_banks
+        );
 
         // Execute all the actions for the selected entry.
         for action in &entry.declaration().actions {

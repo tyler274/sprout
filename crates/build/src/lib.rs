@@ -36,12 +36,22 @@ pub fn format_handoff_metadata(contract: &BootHandoffContract) -> Result<String,
          dma_locked={}\n\
          drtm_policy={drtm}\n\
          drtm_active={}\n\
+         slb_base_phys=0x{:016x}\n\
+         slb_size_bytes={}\n\
+         driver_blocklist_required={}\n\
+         driver_blocklist_loaded={}\n\
+         driver_blocklist_epoch={}\n\
          tpm2_pcr_banks=0x{:08x}\n",
         contract.version,
         contract.schema_version,
         contract.stage,
         contract.dma_locked,
         contract.drtm_active,
+        contract.slb_base_phys,
+        contract.slb_size_bytes,
+        contract.driver_blocklist_required,
+        contract.driver_blocklist_loaded,
+        contract.driver_blocklist_epoch,
         contract.tpm2_pcr_banks,
     ))
 }
@@ -465,12 +475,16 @@ mod tests {
         contract.dma_locked = true;
         contract.drtm_policy = DrtmPolicy::BestEffort;
         contract.tpm2_pcr_banks = 0x0000_000f;
+        contract.record_driver_blocklist(true, Some(5));
         let rendered = format_handoff_metadata(&contract).expect("valid contract formats");
         assert!(rendered.contains("name=PhiLia093\n"));
         assert!(rendered.contains("boot_pool=zfs-boot-pool\n"));
         assert!(rendered.contains("dma_policy=required\n"));
         assert!(rendered.contains("dma_locked=true\n"));
         assert!(rendered.contains("drtm_policy=best-effort\n"));
+        assert!(rendered.contains("driver_blocklist_required=true\n"));
+        assert!(rendered.contains("driver_blocklist_loaded=true\n"));
+        assert!(rendered.contains("driver_blocklist_epoch=5\n"));
         assert!(rendered.contains("tpm2_pcr_banks=0x0000000f\n"));
     }
 }
