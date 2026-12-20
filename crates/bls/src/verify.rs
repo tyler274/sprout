@@ -159,6 +159,109 @@ mod kani_proofs {
         ["", "~", "-", ".", "^", "!", "0", "00", "1", "10", "A", "a"];
 
     #[kani::proof]
+    fn driver_blocklist_hex_decode_sound() {
+        let hi: u8 = kani::any();
+        let lo: u8 = kani::any();
+        if let Some(b) = crate::driver_blocklist::hex_decode_byte(hi, lo) {
+            let h = crate::driver_blocklist::hex_nibble(hi).unwrap();
+            let l = crate::driver_blocklist::hex_nibble(lo).unwrap();
+            assert_eq!(b, (h << 4) | l);
+            assert!(h < 16 && l < 16);
+        }
+    }
+
+    #[kani::proof]
+    fn driver_blocklist_epoch_and_rollback_monotonic() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        assert_eq!(crate::driver_blocklist::is_list_rollback(a, b), a < b);
+        assert_eq!(crate::driver_blocklist::is_epoch_revoked(a, b), a < b);
+        assert!(!crate::driver_blocklist::is_list_rollback(a, a));
+        assert!(!crate::driver_blocklist::is_epoch_revoked(a, a));
+    }
+
+    #[kani::proof]
+    fn drtm_slb_metadata_bounds_no_overflow() {
+        let slb = crate::drtm::SlbMetadata {
+            base_phys: kani::any(),
+            size_bytes: kani::any(),
+        };
+        if slb.validate() {
+            assert!(slb.base_phys != 0);
+            assert!(
+                slb.base_phys
+                    .is_multiple_of(crate::drtm::SKINIT_SLB_ALIGNMENT)
+            );
+            assert!(slb.size_bytes > 0 && slb.size_bytes <= crate::drtm::SKINIT_MAX_SLB_BYTES);
+            assert!(
+                slb.base_phys
+                    .checked_add(u64::from(slb.size_bytes))
+                    .is_some()
+            );
+        }
+    }
+
+    #[kani::proof]
+    fn drtm_pcr_range_validation() {
+        let pcr: u8 = kani::any();
+        if let Some(m) = crate::drtm::DrtmMeasurement::new(pcr, [0; 32], "drtm") {
+            assert!(pcr >= crate::drtm::PCR_DRTM_EVENT_LOG && pcr <= crate::drtm::PCR_DRTM_CONFIG);
+            assert_ne!(m.pcr_bit() & crate::drtm::DRTM_PCR_MASK, 0);
+        } else {
+            assert!(pcr < crate::drtm::PCR_DRTM_EVENT_LOG || pcr > crate::drtm::PCR_DRTM_CONFIG);
+        }
+    }
+
+    #[kani::proof]
+    fn drtm_policy_fail_closed_and_degradation() {
+        let caps = crate::drtm::HardwareCapabilities {
+            iommu_dma_remap: kani::any(),
+            preboot_dma_lock: kani::any(),
+            amd_skinit: kani::any(),
+            tpm2_present: kani::any(),
+            tpm2_drtm_pcrs_available: kani::any(),
+        };
+        let dma_sel = kani::any::<u8>() % 3;
+        let dma_policy = match dma_sel {
+            0 => crate::drtm::DmaLockPolicy::Disabled,
+            1 => crate::drtm::DmaLockPolicy::BestEffort,
+            _ => crate::drtm::DmaLockPolicy::Required,
+        };
+        let drtm_sel = kani::any::<u8>() % 3;
+        let drtm_policy = match drtm_sel {
+            0 => crate::drtm::DrtmPolicy::Disabled,
+            1 => crate::drtm::DrtmPolicy::BestEffort,
+            _ => crate::drtm::DrtmPolicy::Required,
+        };
+        let has_slb: bool = kani::any();
+        let slb = has_slb.then_some(crate::drtm::SlbMetadata {
+            base_phys: 0x0010_0000,
+            size_bytes: 4096,
+        });
+        let plan = crate::drtm::evaluate_security_plan(dma_policy, drtm_policy, caps, slb);
+        if matches!(dma_policy, crate::drtm::DmaLockPolicy::Required)
+            && !(caps.iommu_dma_remap && caps.preboot_dma_lock)
+        {
+            assert!(!plan.should_boot);
+            assert!(matches!(plan.dma_state, crate::drtm::DmaLockState::Refused));
+        }
+        if matches!(drtm_policy, crate::drtm::DrtmPolicy::Required)
+            && !(caps.amd_skinit && caps.tpm2_present && caps.tpm2_drtm_pcrs_available && has_slb)
+        {
+            assert!(!plan.should_boot);
+            assert!(matches!(
+                plan.drtm_state,
+                crate::drtm::DrtmState::Refused { .. }
+            ));
+        }
+        if matches!(dma_policy, crate::drtm::DmaLockPolicy::BestEffort)
+            && matches!(drtm_policy, crate::drtm::DrtmPolicy::BestEffort)
+        {
+            assert!(plan.should_boot);
+        }
+    }
+
+    #[kani::proof]
     #[kani::unwind(7)]
     fn boot_counter_parse_exact_on_symbolic_digits() {
         let left: u8 = kani::any();

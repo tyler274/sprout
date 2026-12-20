@@ -1,0 +1,421 @@
+//! SBAT-style signed Vulnerable Driver Blocklist parser, anti-rollback checker, and matcher.
+//!
+//! Pure-safe `#![no_std]` implementation without external crypto dependencies:
+//! callers supply a detached signature verification callback so signature checks
+//! always run before parsed revocation rules are trusted.
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use anyhow::{Result, bail};
+
+/// Maximum accepted blocklist payload size in bytes.
+pub const MAX_BLOCKLIST_BYTES: usize = 64 * 1024;
+/// Maximum number of revocation rules accepted in a single blocklist.
+pub const MAX_BLOCKLIST_ENTRIES: usize = 1024;
+/// Supported blocklist CSV format version (`vdb,1,<epoch>`).
+pub const BLOCKLIST_FORMAT_VERSION: u32 = 1;
+
+/// Returns `true` if `new_epoch` would roll back below `stored_min_epoch`.
+#[inline]
+pub const fn is_list_rollback(new_epoch: u32, stored_min_epoch: u32) -> bool {
+    new_epoch < stored_min_epoch
+}
+
+/// Returns `true` if a driver's declared `driver_epoch` is revoked by `min_epoch`.
+#[inline]
+pub const fn is_epoch_revoked(driver_epoch: u32, min_epoch: u32) -> bool {
+    driver_epoch < min_epoch
+}
+
+/// Decodes a single ASCII hexadecimal nibble (`0-9`, `a-f`, `A-F`).
+#[inline]
+pub const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes a pair of ASCII hex nibbles into one byte.
+#[inline]
+pub const fn hex_decode_byte(hi: u8, lo: u8) -> Option<u8> {
+    let Some(h) = hex_nibble(hi) else {
+        return None;
+    };
+    let Some(l) = hex_nibble(lo) else {
+        return None;
+    };
+    Some((h << 4) | l)
+}
+
+/// Decodes an even-length ASCII hex string into bytes.
+fn decode_hex(s: &str) -> Result<Vec<u8>> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
+        bail!("invalid hex value '{}': must be non-empty even length", s);
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = hex_decode_byte(bytes[i], bytes[i + 1])
+            .ok_or_else(|| anyhow::anyhow!("invalid hex byte in '{}'", s))?;
+        out.push(b);
+        i += 2;
+    }
+    Ok(out)
+}
+
+/// Decodes an exact 64-character ASCII hex string into a 32-byte SHA-256 digest.
+fn decode_sha256_hex(s: &str) -> Result<[u8; 32]> {
+    let decoded = decode_hex(s)?;
+    decoded
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("SHA-256 digest '{}' must be exactly 32 bytes (64 hex)", s))
+}
+
+fn is_valid_token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() && b != b',')
+}
+
+/// Driver identity metadata checked against a [`DriverBlocklist`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriverMetadata<'a> {
+    /// SHA-256 digest of the driver binary.
+    pub sha256: [u8; 32],
+    /// Raw Authenticode signer certificate serial bytes (non-empty when signed).
+    pub signer_serial: &'a [u8],
+    /// Security generation / epoch claimed by the driver.
+    pub epoch: u32,
+    /// Component or build identifier (SBAT-style ASCII token).
+    pub build_id: &'a str,
+}
+
+/// Individual revocation entry parsed from a vulnerable driver blocklist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlocklistRule {
+    /// Exact driver binary SHA-256 digest revocation.
+    Sha256([u8; 32]),
+    /// Signer certificate serial number revocation.
+    SignerSerial(Vec<u8>),
+    /// Minimum allowed security epoch for a given `build_id`.
+    EpochFloor {
+        /// Driver component/build identifier.
+        build_id: String,
+        /// Strict minimum allowed epoch (`epoch < min_epoch` is rejected).
+        min_epoch: u32,
+    },
+    /// Exact `build_id` revocation regardless of epoch.
+    BuildId(String),
+}
+
+/// Reason a driver was rejected by [`DriverBlocklist::check_driver`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlocklistRejection {
+    /// Driver image SHA-256 digest matched a revocation rule.
+    RevokedSha256([u8; 32]),
+    /// Driver signer certificate serial matched a revocation rule.
+    RevokedSignerSerial,
+    /// Driver security epoch is below the required floor for `build_id`.
+    EpochTooOld {
+        /// Matching driver build identifier.
+        build_id: String,
+        /// Epoch declared by the driver.
+        driver_epoch: u32,
+        /// Minimum epoch permitted by the blocklist.
+        min_epoch: u32,
+    },
+    /// Driver `build_id` is unconditionally revoked.
+    RevokedBuildId(String),
+}
+
+/// Parsed and validated SBAT-style Vulnerable Driver Blocklist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverBlocklist {
+    /// Format version (always [`BLOCKLIST_FORMAT_VERSION`]).
+    pub format_version: u32,
+    /// Monotonic blocklist security epoch (`>= 1`).
+    pub list_epoch: u32,
+    /// Parsed revocation rules.
+    pub rules: Vec<BlocklistRule>,
+}
+
+impl DriverBlocklist {
+    /// Verifies the detached `signature` via `verify_sig`, enforces anti-rollback against
+    /// `stored_min_epoch`, and parses the blocklist fail-closed.
+    pub fn verify_and_parse<F>(
+        raw: &[u8],
+        signature: &[u8],
+        stored_min_epoch: u32,
+        verify_sig: F,
+    ) -> Result<Self>
+    where
+        F: FnOnce(&[u8], &[u8]) -> bool,
+    {
+        if signature.is_empty() {
+            bail!("driver blocklist signature is empty");
+        }
+        if !verify_sig(raw, signature) {
+            bail!("driver blocklist signature verification failed");
+        }
+        let parsed = Self::parse_unsigned(raw)?;
+        if is_list_rollback(parsed.list_epoch, stored_min_epoch) {
+            bail!(
+                "driver blocklist epoch {} is older than stored minimum {}",
+                parsed.list_epoch,
+                stored_min_epoch
+            );
+        }
+        Ok(parsed)
+    }
+
+    /// Parses a NUL-padded UTF-8 blocklist CSV without checking signatures.
+    ///
+    /// Prefer [`Self::verify_and_parse`] for untrusted inputs.
+    pub fn parse_unsigned(raw: &[u8]) -> Result<Self> {
+        if raw.len() > MAX_BLOCKLIST_BYTES {
+            bail!(
+                "driver blocklist exceeds maximum size ({} bytes)",
+                MAX_BLOCKLIST_BYTES
+            );
+        }
+        let trimmed = match raw.iter().position(|&b| b == 0) {
+            Some(nul_pos) => {
+                if raw[nul_pos..].iter().any(|&b| b != 0) {
+                    bail!("driver blocklist contains non-zero bytes after NUL terminator");
+                }
+                &raw[..nul_pos]
+            }
+            None => raw,
+        };
+        let text = core::str::from_utf8(trimmed)
+            .map_err(|_| anyhow::anyhow!("driver blocklist is not valid UTF-8"))?;
+
+        let mut format_version: Option<u32> = None;
+        let mut list_epoch: Option<u32> = None;
+        let mut rules: Vec<BlocklistRule> = Vec::new();
+
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+            if format_version.is_none() {
+                if fields.len() != 3 || fields[0] != "vdb" {
+                    bail!("driver blocklist must begin with 'vdb,1,<epoch>' header");
+                }
+                let version: u32 = fields[1]
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("invalid blocklist version '{}'", fields[1]))?;
+                if version != BLOCKLIST_FORMAT_VERSION {
+                    bail!("unsupported driver blocklist version {}", version);
+                }
+                let epoch: u32 = fields[2]
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("invalid blocklist epoch '{}'", fields[2]))?;
+                if epoch == 0 {
+                    bail!("driver blocklist epoch must be >= 1");
+                }
+                format_version = Some(version);
+                list_epoch = Some(epoch);
+                continue;
+            }
+
+            if rules.len() >= MAX_BLOCKLIST_ENTRIES {
+                bail!(
+                    "driver blocklist exceeds maximum rule count ({})",
+                    MAX_BLOCKLIST_ENTRIES
+                );
+            }
+
+            match fields.as_slice() {
+                ["sha256", digest_hex] => {
+                    rules.push(BlocklistRule::Sha256(decode_sha256_hex(digest_hex)?));
+                }
+                ["serial", serial_hex] => {
+                    rules.push(BlocklistRule::SignerSerial(decode_hex(serial_hex)?));
+                }
+                ["epoch", build_id, min_epoch_raw] => {
+                    if !is_valid_token(build_id) {
+                        bail!("invalid build_id '{}' in epoch rule", build_id);
+                    }
+                    let min_epoch: u32 = min_epoch_raw
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("invalid min_epoch '{}'", min_epoch_raw))?;
+                    if min_epoch == 0 {
+                        bail!("epoch rule min_epoch must be >= 1 for '{}'", build_id);
+                    }
+                    // Duplicate build_id epoch floors take the strictest (maximum) floor.
+                    if let Some(BlocklistRule::EpochFloor {
+                        min_epoch: existing,
+                        ..
+                    }) = rules.iter_mut().find(|r| {
+                        matches!(r, BlocklistRule::EpochFloor { build_id: id, .. } if id == build_id)
+                    }) {
+                        *existing = (*existing).max(min_epoch);
+                    } else {
+                        rules.push(BlocklistRule::EpochFloor {
+                            build_id: (*build_id).to_string(),
+                            min_epoch,
+                        });
+                    }
+                }
+                ["build_id", build_id] => {
+                    if !is_valid_token(build_id) {
+                        bail!("invalid build_id '{}' in build_id rule", build_id);
+                    }
+                    rules.push(BlocklistRule::BuildId((*build_id).to_string()));
+                }
+                _ => bail!("invalid or unrecognized blocklist record '{}'", line),
+            }
+        }
+
+        match (format_version, list_epoch) {
+            (Some(format_version), Some(list_epoch)) => Ok(Self {
+                format_version,
+                list_epoch,
+                rules,
+            }),
+            _ => bail!("driver blocklist contains no header record"),
+        }
+    }
+
+    /// Evaluates `driver` against all rules, returning the first matching [`BlocklistRejection`].
+    pub fn check_driver(&self, driver: &DriverMetadata<'_>) -> Result<(), BlocklistRejection> {
+        for rule in &self.rules {
+            match rule {
+                BlocklistRule::Sha256(revoked) if *revoked == driver.sha256 => {
+                    return Err(BlocklistRejection::RevokedSha256(*revoked));
+                }
+                BlocklistRule::SignerSerial(serial)
+                    if !driver.signer_serial.is_empty()
+                        && serial.as_slice() == driver.signer_serial =>
+                {
+                    return Err(BlocklistRejection::RevokedSignerSerial);
+                }
+                BlocklistRule::BuildId(id) if id == driver.build_id => {
+                    return Err(BlocklistRejection::RevokedBuildId(id.clone()));
+                }
+                BlocklistRule::EpochFloor {
+                    build_id,
+                    min_epoch,
+                } if build_id == driver.build_id && is_epoch_revoked(driver.epoch, *min_epoch) => {
+                    return Err(BlocklistRejection::EpochTooOld {
+                        build_id: build_id.clone(),
+                        driver_epoch: driver.epoch,
+                        min_epoch: *min_epoch,
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_SHA: &str = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+
+    fn sample_digest() -> [u8; 32] {
+        let mut d = [0u8; 32];
+        for (i, b) in d.iter_mut().enumerate() {
+            *b = (i as u8) + 1;
+        }
+        d
+    }
+
+    #[test]
+    fn parses_verifies_and_matches_all_rule_kinds() {
+        let csv = alloc::format!(
+            "vdb,1,5\n\
+             # vulnerable sample entries\n\
+             sha256,{TEST_SHA}\n\
+             serial,deadbeef\n\
+             epoch,nvme-drv,3\n\
+             epoch,nvme-drv,7\n\
+             build_id,bad-drv-2024\n\0\0"
+        );
+        let list = DriverBlocklist::verify_and_parse(csv.as_bytes(), b"sig", 5, |raw, sig| {
+            !raw.is_empty() && sig == b"sig"
+        })
+        .unwrap();
+        assert_eq!(list.list_epoch, 5);
+        assert_eq!(list.rules.len(), 4);
+
+        // SHA-256 match
+        assert_eq!(
+            list.check_driver(&DriverMetadata {
+                sha256: sample_digest(),
+                signer_serial: &[],
+                epoch: 99,
+                build_id: "clean",
+            }),
+            Err(BlocklistRejection::RevokedSha256(sample_digest()))
+        );
+        // Serial match
+        assert_eq!(
+            list.check_driver(&DriverMetadata {
+                sha256: [0xff; 32],
+                signer_serial: &[0xde, 0xad, 0xbe, 0xef],
+                epoch: 99,
+                build_id: "clean",
+            }),
+            Err(BlocklistRejection::RevokedSignerSerial)
+        );
+        // Epoch floor keeps max(3, 7) = 7
+        assert_eq!(
+            list.check_driver(&DriverMetadata {
+                sha256: [0xaa; 32],
+                signer_serial: &[],
+                epoch: 6,
+                build_id: "nvme-drv",
+            }),
+            Err(BlocklistRejection::EpochTooOld {
+                build_id: "nvme-drv".to_string(),
+                driver_epoch: 6,
+                min_epoch: 7,
+            })
+        );
+        assert!(
+            list.check_driver(&DriverMetadata {
+                sha256: [0xaa; 32],
+                signer_serial: &[],
+                epoch: 7,
+                build_id: "nvme-drv",
+            })
+            .is_ok()
+        );
+        // Build ID match
+        assert_eq!(
+            list.check_driver(&DriverMetadata {
+                sha256: [0xbb; 32],
+                signer_serial: &[],
+                epoch: 99,
+                build_id: "bad-drv-2024",
+            }),
+            Err(BlocklistRejection::RevokedBuildId(
+                "bad-drv-2024".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn fails_closed_on_bad_signature_rollback_and_corruption() {
+        let csv =
+            b"vdb,1,4\nsha256,0000000000000000000000000000000000000000000000000000000000000000\n";
+        assert!(DriverBlocklist::verify_and_parse(csv, b"", 1, |_, _| true).is_err());
+        assert!(DriverBlocklist::verify_and_parse(csv, b"sig", 1, |_, _| false).is_err());
+        assert!(DriverBlocklist::verify_and_parse(csv, b"sig", 5, |_, _| true).is_err());
+        assert!(DriverBlocklist::parse_unsigned(b"vdb,2,1\n").is_err());
+        assert!(DriverBlocklist::parse_unsigned(b"vdb,1,0\n").is_err());
+        assert!(DriverBlocklist::parse_unsigned(b"vdb,1,1\n\0X").is_err());
+        assert!(DriverBlocklist::parse_unsigned(b"vdb,1,1\nunknown,foo\n").is_err());
+        assert!(DriverBlocklist::parse_unsigned(b"vdb,1,1\nsha256,abcd\n").is_err());
+        assert!(DriverBlocklist::parse_unsigned(b"vdb,1,1\nepoch,foo,0\n").is_err());
+    }
+}

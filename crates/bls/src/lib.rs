@@ -8,6 +8,8 @@ use alloc::vec::Vec;
 use anyhow::{Error, Result};
 use core::{cmp::Ordering, str::FromStr};
 
+pub mod driver_blocklist;
+pub mod drtm;
 mod loader_conf;
 mod pe;
 pub mod sbat;
@@ -15,6 +17,17 @@ mod uki;
 #[cfg(any(kani, test))]
 mod verify;
 
+pub use driver_blocklist::{
+    BLOCKLIST_FORMAT_VERSION, BlocklistRejection, BlocklistRule, DriverBlocklist, DriverMetadata,
+    MAX_BLOCKLIST_BYTES, MAX_BLOCKLIST_ENTRIES, hex_decode_byte, hex_nibble, is_epoch_revoked,
+    is_list_rollback,
+};
+pub use drtm::{
+    DRTM_PCR_MASK, DmaLockPolicy, DmaLockState, DrtmMeasurement, DrtmPolicy, DrtmState,
+    DrtmUnavailableReason, HardwareCapabilities, PCR_DRTM_CONFIG, PCR_DRTM_EVENT_LOG,
+    PCR_DRTM_KERNEL, SKINIT_MAX_SLB_BYTES, SKINIT_SLB_ALIGNMENT, SecurityLaunchPlan, SlbMetadata,
+    evaluate_security_plan,
+};
 pub use loader_conf::{ConsoleMode, LoaderConf, LoaderTimeout, RebootOnError};
 pub use pe::{
     MAX_SECTION_SIZE, PE_MACHINE_AARCH64, PE_MACHINE_X86_64, PeImage, PeSection, ReadAt, read_pe,
