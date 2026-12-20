@@ -16,6 +16,89 @@ pub const MAX_BLOCKLIST_BYTES: usize = 64 * 1024;
 pub const MAX_BLOCKLIST_ENTRIES: usize = 1024;
 /// Supported blocklist CSV format version (`vdb,1,<epoch>`).
 pub const BLOCKLIST_FORMAT_VERSION: u32 = 1;
+/// Encoded byte length of the persistent NV anti-rollback epoch record (`b"VDB1"` + `u32` LE).
+pub const BLOCKLIST_NV_EPOCH_BYTES: usize = 8;
+/// Magic prefix guarding persistent NV anti-rollback epoch storage against uninitialized garbage.
+const BLOCKLIST_NV_EPOCH_MAGIC: [u8; 4] = *b"VDB1";
+
+/// Encodes a non-zero blocklist epoch into the 8-byte persistent NV format (`b"VDB1"` + LE `u32`).
+#[inline]
+pub fn encode_nv_epoch(epoch: u32) -> [u8; BLOCKLIST_NV_EPOCH_BYTES] {
+    let e = epoch.to_le_bytes();
+    [
+        BLOCKLIST_NV_EPOCH_MAGIC[0],
+        BLOCKLIST_NV_EPOCH_MAGIC[1],
+        BLOCKLIST_NV_EPOCH_MAGIC[2],
+        BLOCKLIST_NV_EPOCH_MAGIC[3],
+        e[0],
+        e[1],
+        e[2],
+        e[3],
+    ]
+}
+
+/// Allocation-free decoder for the 8-byte persistent NV anti-rollback epoch record.
+///
+/// Returns `None` on wrong length, bad magic, or zero epoch.
+#[inline]
+pub const fn decode_nv_epoch_opt(raw: &[u8]) -> Option<u32> {
+    if raw.len() != BLOCKLIST_NV_EPOCH_BYTES {
+        return None;
+    }
+    if raw[0] != BLOCKLIST_NV_EPOCH_MAGIC[0]
+        || raw[1] != BLOCKLIST_NV_EPOCH_MAGIC[1]
+        || raw[2] != BLOCKLIST_NV_EPOCH_MAGIC[2]
+        || raw[3] != BLOCKLIST_NV_EPOCH_MAGIC[3]
+    {
+        return None;
+    }
+    let epoch = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    if epoch == 0 {
+        return None;
+    }
+    Some(epoch)
+}
+
+/// Decodes and validates an 8-byte persistent NV anti-rollback epoch record.
+///
+/// Rejects wrong length, bad magic, or zero epoch fail-closed.
+#[inline]
+pub fn decode_nv_epoch(raw: &[u8]) -> Result<u32> {
+    decode_nv_epoch_opt(raw).ok_or_else(|| {
+        anyhow::anyhow!(
+            "corrupt driver blocklist NV epoch record (expected 8-byte 'VDB1' + non-zero u32 LE)"
+        )
+    })
+}
+
+/// Computes the strictest effective minimum blocklist epoch from config and persistent NV storage.
+#[inline]
+pub const fn effective_min_epoch(config_min_epoch: u32, nv_min_epoch: Option<u32>) -> u32 {
+    let nv = match nv_min_epoch {
+        Some(v) => v,
+        None => 1,
+    };
+    let floor = if config_min_epoch > nv {
+        config_min_epoch
+    } else {
+        nv
+    };
+    if floor == 0 { 1 } else { floor }
+}
+
+/// Returns the new persistent NV epoch when `installed_epoch` strictly advances past `current_nv`.
+#[inline]
+pub const fn next_nv_epoch(current_nv: Option<u32>, installed_epoch: u32) -> Option<u32> {
+    let cur = match current_nv {
+        Some(v) => v,
+        None => 0,
+    };
+    if installed_epoch > cur && installed_epoch > 0 {
+        Some(installed_epoch)
+    } else {
+        None
+    }
+}
 
 /// Returns `true` if `new_epoch` would roll back below `stored_min_epoch`.
 #[inline]
@@ -462,5 +545,25 @@ mod tests {
         assert_eq!(extracted.as_slice(), payload);
         let parsed = DriverBlocklist::parse_unsigned(&extracted).unwrap();
         assert_eq!(parsed.list_epoch, 3);
+    }
+
+    #[test]
+    fn nv_epoch_codec_and_ratchet_enforces_monotonicity() {
+        let enc = encode_nv_epoch(9);
+        assert_eq!(decode_nv_epoch(&enc).unwrap(), 9);
+        assert!(decode_nv_epoch(&[0; 4]).is_err());
+        assert!(decode_nv_epoch(b"BAD1\x01\x00\x00\x00").is_err());
+        assert!(decode_nv_epoch(&encode_nv_epoch(0)).is_err());
+
+        assert_eq!(effective_min_epoch(0, None), 1);
+        assert_eq!(effective_min_epoch(5, None), 5);
+        assert_eq!(effective_min_epoch(3, Some(8)), 8);
+        assert_eq!(effective_min_epoch(10, Some(8)), 10);
+
+        assert_eq!(next_nv_epoch(None, 0), None);
+        assert_eq!(next_nv_epoch(None, 1), Some(1));
+        assert_eq!(next_nv_epoch(Some(8), 8), None);
+        assert_eq!(next_nv_epoch(Some(8), 7), None);
+        assert_eq!(next_nv_epoch(Some(8), 9), Some(9));
     }
 }

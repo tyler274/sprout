@@ -181,6 +181,35 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    fn driver_blocklist_nv_epoch_ratchet_monotonic() {
+        let cfg_floor: u32 = kani::any();
+        let has_nv: bool = kani::any();
+        let nv_val: u32 = kani::any();
+        let nv = has_nv.then_some(nv_val);
+        let eff = crate::driver_blocklist::effective_min_epoch(cfg_floor, nv);
+        assert!(eff >= 1);
+        assert!(eff >= cfg_floor);
+        if let Some(n) = nv {
+            assert!(eff >= n);
+        }
+
+        let installed: u32 = kani::any();
+        let enc = crate::driver_blocklist::encode_nv_epoch(installed);
+        let dec = crate::driver_blocklist::decode_nv_epoch_opt(&enc);
+        if installed == 0 {
+            assert!(dec.is_none());
+        } else {
+            assert_eq!(dec.unwrap(), installed);
+        }
+
+        if let Some(next) = crate::driver_blocklist::next_nv_epoch(nv, installed) {
+            assert_eq!(next, installed);
+            assert!(next >= 1);
+            assert!(next > nv.unwrap_or(0));
+        }
+    }
+
+    #[kani::proof]
     fn drtm_slb_metadata_bounds_no_overflow() {
         let slb = crate::drtm::SlbMetadata {
             base_phys: kani::any(),

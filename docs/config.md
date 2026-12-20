@@ -626,7 +626,8 @@ driver-blocklist-min-epoch = 1
 
 When `driver-blocklist-required = false`, a missing or unverifiable blocklist logs a warning and boot
 continues. Verification requires Shim (`ShimLockProtocol`) to validate the enclosing PE signature; unsigned
-blocklists are never trusted.
+blocklists are never trusted. Sprout persists the highest verified epoch in the non-volatile UEFI variable
+`SproutDriverBlocklistMinEpoch` and enforces `max(driver-blocklist-min-epoch, nv_epoch)` on subsequent boots.
 
 ## Strict mode
 

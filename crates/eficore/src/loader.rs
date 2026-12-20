@@ -2,16 +2,50 @@ use crate::loader::source::ImageSource;
 use crate::secure::SecureBoot;
 use crate::shim::hook::SecurityHook;
 use crate::shim::{ShimInput, ShimSupport, ShimVerificationOutput};
+use crate::variables::{VariableClass, VariableController};
 use alloc::format;
 use anyhow::{Context, Result, bail};
 use edera_sprout_bls::{DriverBlocklist, DriverMetadata};
 use log::warn;
 use sha2::{Digest, Sha256};
 use spin::Mutex;
-use uefi::Handle;
+use uefi::{Handle, guid};
 use uefi_raw::Status;
+use uefi_raw::table::runtime::VariableVendor;
 
 pub use eficore_abi::loader::start_image_with_options;
+
+/// Dedicated Sprout security EFI variable namespace for persistent anti-rollback state.
+const SPROUT_SECURITY_VARIABLES: VariableController = VariableController::new(VariableVendor(
+    guid!("7e3d4f90-2b6a-4c8f-9e12-5d0f8c3a6b41"),
+));
+
+/// Persistent NV EFI variable recording the highest accepted driver blocklist epoch.
+pub const DRIVER_BLOCKLIST_MIN_EPOCH_VAR: &str = "SproutDriverBlocklistMinEpoch";
+
+/// Reads and validates the persistent NV minimum driver blocklist epoch.
+///
+/// Returns `Ok(None)` when the variable has never been written (`EFI_NOT_FOUND`), or `Err`
+/// if firmware read fails or the stored bytes fail `b"VDB1"` / non-zero validation.
+pub fn read_nv_blocklist_min_epoch() -> Result<Option<u32>> {
+    match SPROUT_SECURITY_VARIABLES.get_bytes(DRIVER_BLOCKLIST_MIN_EPOCH_VAR)? {
+        None => Ok(None),
+        Some(raw) => Ok(Some(edera_sprout_bls::decode_nv_epoch(&raw)?)),
+    }
+}
+
+/// Persists `epoch` (`>= 1`) into `SproutDriverBlocklistMinEpoch` as a non-volatile EFI variable.
+pub fn persist_nv_blocklist_min_epoch(epoch: u32) -> Result<()> {
+    if epoch == 0 {
+        bail!("refusing to persist zero driver blocklist NV epoch");
+    }
+    let encoded = edera_sprout_bls::encode_nv_epoch(epoch);
+    SPROUT_SECURITY_VARIABLES.set(
+        DRIVER_BLOCKLIST_MIN_EPOCH_VAR,
+        &encoded,
+        VariableClass::BootAndRuntimePersistent,
+    )
+}
 
 /// Active signature-verified vulnerable driver blocklist enforced on every image load.
 static ACTIVE_DRIVER_BLOCKLIST: Mutex<Option<DriverBlocklist>> = Mutex::new(None);

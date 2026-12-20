@@ -207,13 +207,36 @@ fn configure_driver_blocklist(
         return Ok(());
     };
 
-    let result = (|| -> Result<u32> {
+    let result = (|| -> Result<(u32, Option<u32>)> {
+        let nv_epoch = match eficore::loader::read_nv_blocklist_min_epoch() {
+            Ok(epoch) => epoch,
+            Err(error) if sec.driver_blocklist_required => return Err(error),
+            Err(error) => {
+                warn!("ignoring unreadable driver blocklist NV epoch: {:#}", error);
+                None
+            }
+        };
+        let effective_floor =
+            edera_sprout_bls::effective_min_epoch(sec.driver_blocklist_min_epoch, nv_epoch);
         let pe_bytes = eficore::path::read_file_contents(Some(loaded_image_path), path)
             .with_context(|| format!("unable to read driver blocklist '{}'", path))?;
-        let epoch = eficore::loader::install_verified_pe_driver_blocklist(
-            &pe_bytes,
-            sec.driver_blocklist_min_epoch,
-        )?;
+        let epoch =
+            eficore::loader::install_verified_pe_driver_blocklist(&pe_bytes, effective_floor)?;
+        let ratcheted = if let Some(next) = edera_sprout_bls::next_nv_epoch(nv_epoch, epoch) {
+            match eficore::loader::persist_nv_blocklist_min_epoch(next) {
+                Ok(()) => Some(next),
+                Err(error) if sec.driver_blocklist_required => return Err(error),
+                Err(error) => {
+                    warn!(
+                        "unable to advance driver blocklist NV epoch to {}: {:#}",
+                        next, error
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         if let Err(error) = PlatformTpm::log_event(
             PlatformTpm::PCR_BOOT_LOADER_CONFIG,
             &pe_bytes,
@@ -224,15 +247,22 @@ fn configure_driver_blocklist(
                 error
             );
         }
-        Ok(epoch)
+        Ok((epoch, ratcheted))
     })();
 
     match result {
-        Ok(epoch) => {
-            info!(
-                "loaded verified driver blocklist '{}' (epoch={})",
-                path, epoch
-            );
+        Ok((epoch, ratcheted)) => {
+            if let Some(new_floor) = ratcheted {
+                info!(
+                    "loaded verified driver blocklist '{}' (epoch={}, nv_epoch_ratcheted={})",
+                    path, epoch, new_floor
+                );
+            } else {
+                info!(
+                    "loaded verified driver blocklist '{}' (epoch={})",
+                    path, epoch
+                );
+            }
             Ok(())
         }
         Err(error) if sec.driver_blocklist_required => Err(error),

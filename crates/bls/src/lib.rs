@@ -18,9 +18,10 @@ mod uki;
 mod verify;
 
 pub use driver_blocklist::{
-    BLOCKLIST_FORMAT_VERSION, BlocklistRejection, BlocklistRule, DriverBlocklist, DriverMetadata,
-    MAX_BLOCKLIST_BYTES, MAX_BLOCKLIST_ENTRIES, extract_pe_vdb, hex_decode_byte, hex_nibble,
-    is_epoch_revoked, is_list_rollback,
+    BLOCKLIST_FORMAT_VERSION, BLOCKLIST_NV_EPOCH_BYTES, BlocklistRejection, BlocklistRule,
+    DriverBlocklist, DriverMetadata, MAX_BLOCKLIST_BYTES, MAX_BLOCKLIST_ENTRIES, decode_nv_epoch,
+    decode_nv_epoch_opt, effective_min_epoch, encode_nv_epoch, extract_pe_vdb, hex_decode_byte,
+    hex_nibble, is_epoch_revoked, is_list_rollback, next_nv_epoch,
 };
 pub use drtm::{
     DRTM_PCR_MASK, DmaLockPolicy, DmaLockState, DrtmMeasurement, DrtmPolicy, DrtmState,
