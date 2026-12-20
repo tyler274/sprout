@@ -18,73 +18,61 @@ use crate::pki::PkiBundle;
 use crate::signing::{SignOutcome, sign_and_install_idempotent, verify_pe_signature};
 use crate::uki::{prepare_unsigned_profile, prepare_unsigned_uki};
 use anyhow::{Context, Result, bail};
+use clap::error::ErrorKind;
+use clap::{Args, Parser, Subcommand};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[derive(Parser, Debug)]
+#[command(
+    name = "sprout-nixos-tool",
+    version,
+    about = "Declarative NixOS installer, UKI builder, and Secure Boot signer for Sprout"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Install Sprout, drivers, UKIs, extra profiles, and configs onto the ESP.
+    Install(InstallArgs),
+    /// Verify every managed EFI binary on the ESP against the db certificate.
+    Verify {
+        #[arg(long)]
+        esp: PathBuf,
+        #[arg(long)]
+        pki: PathBuf,
+    },
+    /// Render sprout.toml from a NixOS manifest JSON file.
+    GenerateConfig {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
+}
+
+#[derive(Args, Debug)]
 struct InstallArgs {
+    #[arg(long)]
     esp: PathBuf,
+    #[arg(long)]
     pki: PathBuf,
+    #[arg(long)]
     sprout_efi: PathBuf,
+    #[arg(long)]
     config: PathBuf,
+    #[arg(long)]
     current_generation: Option<u64>,
+    #[arg(long)]
     dry_run: bool,
+    #[arg(long)]
     no_efibootmgr: bool,
-}
-
-fn usage() -> &'static str {
-    "Usage:\n\
-     \tsprout-nixos-tool install --esp <DIR> --pki <DIR> --sprout-efi <PATH> --config <MANIFEST.json> [--current-generation <N>] [--dry-run] [--no-efibootmgr]\n\
-     \tsprout-nixos-tool verify --esp <DIR> --pki <DIR>\n\
-     \tsprout-nixos-tool generate-config --config <MANIFEST.json> --output <PATH>"
-}
-
-fn next_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
-    args.next()
-        .with_context(|| format!("missing value for {}", flag))
-}
-
-fn parse_install_args(mut args: impl Iterator<Item = String>) -> Result<InstallArgs> {
-    let mut esp = None;
-    let mut pki = None;
-    let mut sprout_efi = None;
-    let mut config = None;
-    let mut current_generation = None;
-    let mut dry_run = false;
-    let mut no_efibootmgr = false;
-
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--esp" => esp = Some(PathBuf::from(next_arg(&mut args, "--esp")?)),
-            "--pki" => pki = Some(PathBuf::from(next_arg(&mut args, "--pki")?)),
-            "--sprout-efi" => {
-                sprout_efi = Some(PathBuf::from(next_arg(&mut args, "--sprout-efi")?))
-            }
-            "--config" => config = Some(PathBuf::from(next_arg(&mut args, "--config")?)),
-            "--current-generation" => {
-                let raw = next_arg(&mut args, "--current-generation")?;
-                current_generation = Some(
-                    raw.parse::<u64>()
-                        .with_context(|| format!("invalid --current-generation '{}'", raw))?,
-                );
-            }
-            "--dry-run" => dry_run = true,
-            "--no-efibootmgr" => no_efibootmgr = true,
-            other => bail!("unknown argument '{}' for install\n{}", other, usage()),
-        }
-    }
-
-    Ok(InstallArgs {
-        esp: esp.context("--esp is required")?,
-        pki: pki.context("--pki is required")?,
-        sprout_efi: sprout_efi.context("--sprout-efi is required")?,
-        config: config.context("--config is required")?,
-        current_generation,
-        dry_run,
-        no_efibootmgr,
-    })
 }
 
 fn load_manifest(path: &Path) -> Result<Manifest> {
@@ -446,55 +434,21 @@ fn run_generate_config(config_path: &Path, output_path: &Path) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let mut args = env::args().skip(1);
-    let Some(cmd) = args.next() else {
-        bail!("{}", usage());
+    let cli = match Cli::try_parse_from(env::args_os()) {
+        Ok(cli) => cli,
+        Err(err) => match err.kind() {
+            ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+                print!("{}", err);
+                return Ok(());
+            }
+            _ => return Err(anyhow::anyhow!("{}", err)),
+        },
     };
 
-    match cmd.as_str() {
-        "install" => {
-            let parsed = parse_install_args(args)?;
-            run_install(&parsed)
-        }
-        "verify" => {
-            let mut esp = None;
-            let mut pki = None;
-            while let Some(arg) = args.next() {
-                match arg.as_str() {
-                    "--esp" => esp = Some(PathBuf::from(next_arg(&mut args, "--esp")?)),
-                    "--pki" => pki = Some(PathBuf::from(next_arg(&mut args, "--pki")?)),
-                    other => bail!("unknown argument '{}' for verify\n{}", other, usage()),
-                }
-            }
-            run_verify(
-                &esp.context("--esp is required")?,
-                &pki.context("--pki is required")?,
-            )
-        }
-        "generate-config" => {
-            let mut config = None;
-            let mut output = None;
-            while let Some(arg) = args.next() {
-                match arg.as_str() {
-                    "--config" => config = Some(PathBuf::from(next_arg(&mut args, "--config")?)),
-                    "--output" => output = Some(PathBuf::from(next_arg(&mut args, "--output")?)),
-                    other => bail!(
-                        "unknown argument '{}' for generate-config\n{}",
-                        other,
-                        usage()
-                    ),
-                }
-            }
-            run_generate_config(
-                &config.context("--config is required")?,
-                &output.context("--output is required")?,
-            )
-        }
-        "-h" | "--help" => {
-            println!("{}", usage());
-            Ok(())
-        }
-        other => bail!("unknown subcommand '{}'\n{}", other, usage()),
+    match cli.command {
+        Commands::Install(parsed) => run_install(&parsed),
+        Commands::Verify { esp, pki } => run_verify(&esp, &pki),
+        Commands::GenerateConfig { config, output } => run_generate_config(&config, &output),
     }
 }
 
@@ -949,5 +903,63 @@ mod tests {
         run_verify(&esp_dir, &pki_dir).unwrap();
 
         let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn clap_cli_parses_subcommands_and_rejects_bad_args() {
+        let cli = Cli::try_parse_from([
+            "sprout-nixos-tool",
+            "install",
+            "--esp",
+            "/boot",
+            "--pki",
+            "/var/lib/sbctl",
+            "--sprout-efi",
+            "/nix/store/x/sprout.efi",
+            "--config",
+            "/nix/store/x/static.json",
+            "--current-generation",
+            "42",
+            "--dry-run",
+            "--no-efibootmgr",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Install(a) => {
+                assert_eq!(a.esp, PathBuf::from("/boot"));
+                assert_eq!(a.current_generation, Some(42));
+                assert!(a.dry_run);
+                assert!(a.no_efibootmgr);
+            }
+            _ => panic!("expected Install"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "sprout-nixos-tool",
+            "verify",
+            "--esp",
+            "/boot",
+            "--pki",
+            "/var/lib/sbctl",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Commands::Verify { .. }));
+
+        let cli = Cli::try_parse_from([
+            "sprout-nixos-tool",
+            "generate-config",
+            "--config",
+            "a.json",
+            "--output",
+            "b.toml",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Commands::GenerateConfig { .. }));
+
+        let help_err = Cli::try_parse_from(["sprout-nixos-tool", "--help"]).unwrap_err();
+        assert_eq!(help_err.kind(), ErrorKind::DisplayHelp);
+        assert!(Cli::try_parse_from(["sprout-nixos-tool"]).is_err());
+        assert!(Cli::try_parse_from(["sprout-nixos-tool", "verify", "--esp", "/boot"]).is_err());
+        assert!(Cli::try_parse_from(["sprout-nixos-tool", "bogus"]).is_err());
     }
 }
