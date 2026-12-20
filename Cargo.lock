@@ -124,7 +124,19 @@ dependencies = [
  "anyhow",
  "bitflags",
  "edera-sprout-bls",
+ "edera-sprout-eficore-abi",
  "edera-sprout-zfs",
+ "log",
+ "spin",
+ "uefi",
+ "uefi-raw",
+]
+
+[[package]]
+name = "edera-sprout-eficore-abi"
+version = "0.0.31"
+dependencies = [
+ "anyhow",
  "elymalloc-core",
  "log",
  "spin",

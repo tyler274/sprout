@@ -3,30 +3,30 @@
 
 // For some reason this triggers, and I can't figure out why.
 #![allow(rustdoc::bare_urls)]
-#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
+#![forbid(unsafe_code)]
 #![no_std]
 extern crate alloc;
 
-/// Hardened UEFI global allocator backed by ElyMalloc.
-pub mod allocator;
+/// Hardened UEFI global allocator backed by ElyMalloc (implemented in `eficore-abi`).
+pub use eficore_abi::allocator;
 
 /// Installing a devicetree for the image that is started.
 pub mod devicetree;
 
-/// Safe RAII wrappers for UEFI timer events and bounded event waiting.
-pub mod events;
+/// Safe RAII wrappers for UEFI timer events and bounded event waiting (implemented in `eficore-abi`).
+pub use eficore_abi::events;
 
 /// RAII drop guard (compatible with Rust 1.100 `core::mem::DropGuard`).
 pub mod guard;
 
-/// EFI handle helpers.
-pub mod handle;
+/// EFI handle helpers (implemented in `eficore-abi`).
+pub use eficore_abi::handle;
 
 /// Load and start EFI images.
 pub mod loader;
 
-/// Logging support for EFI applications.
-pub mod logger;
+/// Logging support for EFI applications (implemented in `eficore-abi`).
+pub use eficore_abi::logger;
 
 /// Disk partitioning support infrastructure.
 pub mod partition;

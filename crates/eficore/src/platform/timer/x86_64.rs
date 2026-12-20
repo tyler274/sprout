@@ -7,8 +7,7 @@ const MEASURE_FREQUENCY_DURATION: Duration = Duration::from_micros(1000);
 
 /// Read the number of ticks from the platform timer.
 pub fn ticks() -> u64 {
-    // SAFETY: Reads the platform timer, which is safe in any context.
-    unsafe { core::arch::x86_64::_rdtsc() }
+    eficore_abi::timer::rdtsc()
 }
 
 /// Measure the frequency of the platform timer.
@@ -24,6 +23,5 @@ fn measure_frequency() -> u64 {
 /// Acquire the platform timer frequency.
 /// On x86_64, this is slightly expensive, so it should be done once.
 pub fn frequency() -> TickFrequency {
-    let frequency = measure_frequency();
-    TickFrequency::Measured(frequency)
+    TickFrequency::Measured(measure_frequency())
 }
