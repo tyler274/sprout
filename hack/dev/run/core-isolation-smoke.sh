@@ -204,7 +204,9 @@ hdr = struct.pack(
     chars,
 )
 data[new_sec_hdr_off:new_sec_hdr_off + 40] = hdr
+size_of_init_data = struct.unpack_from("<I", data, opt + 8)[0]
 struct.pack_into("<H", data, coff + 2, num_sections + 1)
+struct.pack_into("<I", data, opt + 8, size_of_init_data + new_raw_size)
 struct.pack_into("<I", data, opt + 56, new_size_of_image)
 struct.pack_into("<I", data, opt + 64, 0)  # CheckSum recalculated by sbsign
 

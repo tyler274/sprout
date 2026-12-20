@@ -9,18 +9,30 @@
 #![no_std]
 #![no_main]
 
-use core::{ffi::c_void, fmt::Write, ops::Deref, ptr};
+use core::{
+    ffi::c_void,
+    fmt::Write,
+    ops::Deref,
+    ptr,
+    sync::atomic::{AtomicPtr, Ordering},
+};
 use uefi::{
     boot::{self, LoadImageSource},
     entry,
-    proto::device_path::LoadedImageDevicePath,
+    proto::device_path::{DevicePath, LoadedImageDevicePath},
 };
-use uefi_raw::{Guid, Status, guid};
+use uefi_raw::{Boolean, Guid, Status, guid};
 
 /// GUID for `ShimLockProtocol` (`crates/eficore-abi/src/shim.rs`).
 const SHIM_LOCK_GUID: Guid = guid!("605dab50-e046-4300-abb6-3dd810dd8b23");
 /// GUID for `SHIM_IMAGE_LOADER` (`crates/eficore/src/shim.rs`).
 const SHIM_IMAGE_LOADER_GUID: Guid = guid!("1f492041-fadb-4e59-9e57-7cafe73a55ab");
+
+/// Borrowed non-null device path passed to firmware `LoadImage` during `shim_verify`.
+///
+/// Older EDK2 OVMF builds (e.g. Ubuntu 24.04 `ovmf`) can return `EFI_INVALID_PARAMETER` when
+/// `LoadImage(FromBuffer)` is invoked with a null `FilePath` under Secure Boot + TPM2.
+static VERIFY_DEVICE_PATH: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
 #[repr(C)]
 struct ShimLockProtocol {
@@ -39,24 +51,48 @@ fn verify_via_firmware(buffer: *const c_void, buffer_size: u32) -> Status {
     if buffer.is_null() || buffer_size == 0 {
         return Status::INVALID_PARAMETER;
     }
-    // SAFETY: Caller supplies a valid readable buffer of `buffer_size` bytes for the
-    // duration of the synchronous `ShimLockProtocol::Verify` call.
-    let slice = unsafe { core::slice::from_raw_parts(buffer.cast::<u8>(), buffer_size as usize) };
-    let status = match boot::load_image(
-        boot::image_handle(),
-        LoadImageSource::FromBuffer {
-            buffer: slice,
-            file_path: None,
-        },
-    ) {
-        Ok(handle) => {
-            let _ = boot::unload_image(handle);
-            Status::SUCCESS
-        }
-        Err(err) => err.status(),
+    let Some(system_table) = uefi::table::system_table_raw() else {
+        return Status::UNSUPPORTED;
     };
+    // SAFETY: Boot Services are active while `sproutx64.efi` invokes `ShimLockProtocol::Verify`.
+    let boot_services = unsafe {
+        let bt_ptr = (*system_table.as_ptr()).boot_services;
+        if bt_ptr.is_null() {
+            return Status::UNSUPPORTED;
+        }
+        &*bt_ptr
+    };
+    let device_path_ptr = VERIFY_DEVICE_PATH.load(Ordering::Acquire);
+    let mut image_handle: *mut c_void = ptr::null_mut();
+    // SAFETY: `buffer` is valid for `buffer_size` bytes across the synchronous `LoadImage` call,
+    // `device_path_ptr` (when non-null) outlives `start_image(child)`, and `image_handle` is a
+    // valid out-pointer.
+    let status = unsafe {
+        (boot_services.load_image)(
+            Boolean::FALSE,
+            boot::image_handle().as_ptr(),
+            device_path_ptr.cast(),
+            buffer.cast(),
+            buffer_size as usize,
+            &raw mut image_handle,
+        )
+    };
+    // Per UEFI §7.4.1, `LoadImage` may return a handle on `SUCCESS` or `SECURITY_VIOLATION`
+    // that must be unloaded rather than started or leaked.
+    if !image_handle.is_null() {
+        // SAFETY: Firmware populated a valid loaded image handle that we never start.
+        unsafe {
+            let _ = (boot_services.unload_image)(image_handle);
+        }
+    }
     uefi::system::with_stdout(|stdout| {
-        let _ = writeln!(stdout, "SPROUT_TEST_SHIM_VERIFY={:?}", status);
+        let _ = writeln!(
+            stdout,
+            "SPROUT_TEST_SHIM_VERIFY={:?} len={} fp={}",
+            status,
+            buffer_size,
+            u8::from(!device_path_ptr.is_null())
+        );
     });
     status
 }
@@ -77,14 +113,43 @@ static SHIM_LOCK_PROTOCOL: ShimLockProtocol = ShimLockProtocol {
     _read_header: ptr::null_mut(),
 };
 
+fn uninstall_protocols(handle: uefi::Handle) {
+    VERIFY_DEVICE_PATH.store(ptr::null_mut(), Ordering::Release);
+    // SAFETY: Both interfaces were installed by this image on `handle` immediately before
+    // `start_image`; removing them before exit prevents dangling protocol pointers on BDS retry.
+    unsafe {
+        let _ = boot::uninstall_protocol_interface(handle, &SHIM_IMAGE_LOADER_GUID, ptr::null());
+        let _ = boot::uninstall_protocol_interface(
+            handle,
+            &SHIM_LOCK_GUID,
+            (&raw const SHIM_LOCK_PROTOCOL).cast(),
+        );
+    }
+}
+
 #[entry]
 fn efi_main() -> Status {
     if eficore::setup::init().is_err() {
         return Status::ABORTED;
     }
     let self_handle = boot::image_handle();
-    // SAFETY: `SHIM_LOCK_PROTOCOL` is `'static` and remains valid while this loader runs;
-    // `SHIM_IMAGE_LOADER_GUID` is only queried for handle presence by `ShimSupport`.
+    let self_path = match boot::open_protocol_exclusive::<LoadedImageDevicePath>(self_handle) {
+        Ok(dp) => dp.deref().to_boxed(),
+        Err(err) => return err.status(),
+    };
+    let Ok(resolved) =
+        eficore::path::resolve_path(Some(&self_path), "\\EFI\\sprout\\sproutx64.efi")
+    else {
+        return Status::NOT_FOUND;
+    };
+    let verify_dp = eficore::path::resolve_path(Some(&self_path), "\\EFI\\sprout\\vdb.efi")
+        .ok()
+        .map(|r| r.full_path);
+    let dp_ref: &DevicePath = verify_dp.as_deref().unwrap_or(&self_path);
+    VERIFY_DEVICE_PATH.store(dp_ref.as_ffi_ptr().cast_mut().cast(), Ordering::Release);
+
+    // SAFETY: `SHIM_LOCK_PROTOCOL` is `'static` and both protocols are uninstalled before this
+    // loader returns; `SHIM_IMAGE_LOADER_GUID` is only queried for handle presence by `ShimSupport`.
     let install_res = unsafe {
         boot::install_protocol_interface(
             Some(self_handle),
@@ -100,19 +165,12 @@ fn efi_main() -> Status {
         })
     };
     if let Err(err) = install_res {
+        uninstall_protocols(self_handle);
         return err.status();
     }
 
-    let self_path = match boot::open_protocol_exclusive::<LoadedImageDevicePath>(self_handle) {
-        Ok(dp) => dp.deref().to_boxed(),
-        Err(err) => return err.status(),
-    };
-    let Ok(resolved) =
-        eficore::path::resolve_path(Some(&self_path), "\\EFI\\sprout\\sproutx64.efi")
-    else {
-        return Status::NOT_FOUND;
-    };
     let Ok(sprout_bytes) = resolved.read_file() else {
+        uninstall_protocols(self_handle);
         return Status::LOAD_ERROR;
     };
     let child = match boot::load_image(
@@ -123,10 +181,15 @@ fn efi_main() -> Status {
         },
     ) {
         Ok(h) => h,
-        Err(err) => return err.status(),
+        Err(err) => {
+            uninstall_protocols(self_handle);
+            return err.status();
+        }
     };
-    match boot::start_image(child) {
+    let status = match boot::start_image(child) {
         Ok(()) => Status::SUCCESS,
         Err(err) => err.status(),
-    }
+    };
+    uninstall_protocols(self_handle);
+    status
 }
