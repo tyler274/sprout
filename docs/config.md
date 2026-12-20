@@ -16,6 +16,7 @@ sits next to it. For installing Sprout, see the [setup guides](./setup).
 - [`generators`](#generators)
 - [`phases`](#phases)
 - [`zfs`](#zfs)
+- [`security`](#security)
 - [Autoconfiguration](#autoconfiguration)
 - [Bootloader Specification support](#bootloader-specification-support)
 - [Strict mode](#strict-mode)
@@ -69,6 +70,7 @@ version = 1
 [generators.x]  # makes entries from data
 [[phases.early]]    # actions to run at set points
 [zfs]           # read-only OpenZFS boot pool behind the ESP
+[security]      # optional signed vulnerable driver blocklist
 ```
 
 The pieces fit together like this: an **entry** is a menu item that runs **actions**; an action is configured
@@ -603,6 +605,28 @@ The menu timeout is the first of these that is set:
 5. `timeout` in `loader.conf`
 
 A one-shot entry (`LoaderEntryOneShot`) is booted at once and without the menu, unless strict mode is on.
+
+## `security`
+
+Optional settings controlling a signed vulnerable driver blocklist loaded before any `[drivers.*]` EFI
+drivers and enforced on every subsequent `ImageLoader::load()` call.
+
+```toml
+[security]
+driver-blocklist = "\\EFI\\sprout\\vdb.efi"
+driver-blocklist-required = true
+driver-blocklist-min-epoch = 1
+```
+
+| Key                          | Default | What it does                                                                              |
+|------------------------------|---------|-------------------------------------------------------------------------------------------|
+| `driver-blocklist`           | unset   | ESP path to an Authenticode-signed PE container carrying a `.vdb` blocklist section.     |
+| `driver-blocklist-required`  | `false` | Abort boot if the blocklist path is unset, missing, unverifiable, or below minimum epoch. |
+| `driver-blocklist-min-epoch` | `1`     | Minimum accepted anti-rollback blocklist epoch (`>= 1`).                                  |
+
+When `driver-blocklist-required = false`, a missing or unverifiable blocklist logs a warning and boot
+continues. Verification requires Shim (`ShimLockProtocol`) to validate the enclosing PE signature; unsigned
+blocklists are never trusted.
 
 ## Strict mode
 

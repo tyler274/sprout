@@ -19,8 +19,8 @@ mod verify;
 
 pub use driver_blocklist::{
     BLOCKLIST_FORMAT_VERSION, BlocklistRejection, BlocklistRule, DriverBlocklist, DriverMetadata,
-    MAX_BLOCKLIST_BYTES, MAX_BLOCKLIST_ENTRIES, hex_decode_byte, hex_nibble, is_epoch_revoked,
-    is_list_rollback,
+    MAX_BLOCKLIST_BYTES, MAX_BLOCKLIST_ENTRIES, extract_pe_vdb, hex_decode_byte, hex_nibble,
+    is_epoch_revoked, is_list_rollback,
 };
 pub use drtm::{
     DRTM_PCR_MASK, DmaLockPolicy, DmaLockState, DrtmMeasurement, DrtmPolicy, DrtmState,

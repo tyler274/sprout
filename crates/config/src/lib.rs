@@ -10,6 +10,7 @@ use crate::entries::EntryDeclaration;
 use crate::extractors::ExtractorDeclaration;
 use crate::generators::GeneratorDeclaration;
 use crate::phases::PhasesConfiguration;
+use crate::security::SecurityConfiguration;
 use crate::zfs::ZfsBootConfiguration;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -21,6 +22,7 @@ pub mod entries;
 pub mod extractors;
 pub mod generators;
 pub mod phases;
+pub mod security;
 pub mod zfs;
 
 /// This is the latest version of the sprout configuration format.
@@ -82,6 +84,9 @@ pub struct RootConfiguration {
     /// Optional read-only OpenZFS boot-pool source behind the Stage-1 FAT32 ESP.
     #[serde(default)]
     pub zfs: Option<ZfsBootConfiguration>,
+    /// Pre-boot security settings (signed vulnerable driver blocklist).
+    #[serde(default)]
+    pub security: SecurityConfiguration,
 }
 
 /// Options configuration for Sprout, used when the corresponding options are not specified.
@@ -165,6 +170,7 @@ impl Default for RootConfiguration {
             generators: Default::default(),
             phases: Default::default(),
             zfs: None,
+            security: Default::default(),
         }
     }
 }
@@ -261,6 +267,15 @@ mod tests {
     fn zfs_is_unset_by_default() {
         assert_eq!(RootConfiguration::default().zfs, None);
         assert_eq!(empty().zfs, None);
+    }
+
+    #[test]
+    fn security_defaults_match_empty_configuration() {
+        assert_eq!(
+            RootConfiguration::default().security,
+            SecurityConfiguration::default()
+        );
+        assert_eq!(empty().security, SecurityConfiguration::default());
     }
 
     #[test]

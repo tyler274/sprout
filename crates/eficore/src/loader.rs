@@ -1,7 +1,7 @@
 use crate::loader::source::ImageSource;
 use crate::secure::SecureBoot;
 use crate::shim::hook::SecurityHook;
-use crate::shim::{ShimInput, ShimSupport};
+use crate::shim::{ShimInput, ShimSupport, ShimVerificationOutput};
 use alloc::format;
 use anyhow::{Context, Result, bail};
 use edera_sprout_bls::{DriverBlocklist, DriverMetadata};
@@ -35,6 +35,41 @@ where
     let epoch = parsed.list_epoch;
     *guard = Some(parsed);
     Ok(epoch)
+}
+
+/// Verifies an Authenticode-signed PE container carrying a `.vdb` section via `ShimLockProtocol`,
+/// extracts `.vdb`, enforces anti-rollback monotonicity against `stored_min_epoch` and any active
+/// blocklist, and installs the resulting rules.
+///
+/// Fails closed if Shim is unavailable, Authenticode verification fails, `.vdb` is missing or
+/// malformed, or the blocklist epoch regresses.
+pub fn install_verified_pe_driver_blocklist(pe_bytes: &[u8], stored_min_epoch: u32) -> Result<u32> {
+    if !ShimSupport::loaded().context("unable to determine if shim is loaded")? {
+        bail!("no Authenticode verifier available for driver blocklist PE (shim absent)");
+    }
+    match ShimSupport::verify(ShimInput::DataBuffer(None, pe_bytes))
+        .context("unable to verify driver blocklist PE with shim")?
+    {
+        ShimVerificationOutput::VerifiedDataNotLoaded => {}
+        ShimVerificationOutput::VerificationFailed(status) => {
+            bail!("driver blocklist PE failed shim verification: {}", status);
+        }
+        ShimVerificationOutput::VerifiedDataBuffer(_) => {
+            bail!("unexpected shim verification output for driver blocklist buffer");
+        }
+    }
+    let Some(vdb_bytes) = edera_sprout_bls::extract_pe_vdb(pe_bytes)
+        .context("unable to extract '.vdb' section from driver blocklist PE")?
+    else {
+        bail!("driver blocklist PE is missing required '.vdb' section");
+    };
+    // Authenticode signature of the enclosing PE was just verified by `ShimSupport::verify`.
+    install_verified_driver_blocklist(
+        &vdb_bytes,
+        b"shim-authenticode",
+        stored_min_epoch,
+        |_, _| true,
+    )
 }
 
 /// Checks full [`DriverMetadata`] against the active driver blocklist, failing closed with

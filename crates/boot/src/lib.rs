@@ -188,6 +188,61 @@ fn register_zfs_bls_generator(
     );
 }
 
+/// Loads and activates the optional Authenticode-signed `.vdb` vulnerable driver blocklist.
+///
+/// Fails closed when `[security].driver-blocklist-required = true` and the path is unset,
+/// unreadable, unverifiable, missing `.vdb`, malformed, or violates `driver-blocklist-min-epoch`.
+fn configure_driver_blocklist(
+    config: &RootConfiguration,
+    loaded_image_path: &uefi::proto::device_path::DevicePath,
+) -> Result<()> {
+    let sec = &config.security;
+    let Some(path) = sec.driver_blocklist.as_deref() else {
+        if sec.driver_blocklist_required {
+            bail!(
+                "security.driver-blocklist-required is true, \
+                 but security.driver-blocklist is not configured"
+            );
+        }
+        return Ok(());
+    };
+
+    let result = (|| -> Result<u32> {
+        let pe_bytes = eficore::path::read_file_contents(Some(loaded_image_path), path)
+            .with_context(|| format!("unable to read driver blocklist '{}'", path))?;
+        let epoch = eficore::loader::install_verified_pe_driver_blocklist(
+            &pe_bytes,
+            sec.driver_blocklist_min_epoch,
+        )?;
+        if let Err(error) = PlatformTpm::log_event(
+            PlatformTpm::PCR_BOOT_LOADER_CONFIG,
+            &pe_bytes,
+            "sprout: driver blocklist",
+        ) {
+            warn!(
+                "unable to measure driver blocklist into the TPM: {:#}",
+                error
+            );
+        }
+        Ok(epoch)
+    })();
+
+    match result {
+        Ok(epoch) => {
+            info!(
+                "loaded verified driver blocklist '{}' (epoch={})",
+                path, epoch
+            );
+            Ok(())
+        }
+        Err(error) if sec.driver_blocklist_required => Err(error),
+        Err(error) => {
+            warn!("ignoring driver blocklist '{}': {:#}", path, error);
+            Ok(())
+        }
+    }
+}
+
 /// Resolves the optional `[zfs]` boot-pool source after UEFI drivers have loaded, exposing
 /// `$zfs-root` and registering a read-only BLS generator unless disabled or already declared.
 fn configure_zfs_boot(config: &mut RootConfiguration) -> Result<()> {
@@ -390,6 +445,9 @@ fn run(sbat_bytes: &[u8], reboot_on_error: &mut bool) -> Result<()> {
 
     // Execute the early phase.
     phase(context.clone(), &config.phases.early).context("unable to execute early phase")?;
+
+    // Load the optional signed driver blocklist before loading any configured EFI drivers.
+    configure_driver_blocklist(&config, context.root().loaded_image_path()?)?;
 
     // Load all configured drivers.
     drivers::load(context.clone(), &config.drivers).context("unable to load drivers")?;

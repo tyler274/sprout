@@ -8,6 +8,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use anyhow::{Result, bail};
 
+use crate::pe::read_pe;
+
 /// Maximum accepted blocklist payload size in bytes.
 pub const MAX_BLOCKLIST_BYTES: usize = 64 * 1024;
 /// Maximum number of revocation rules accepted in a single blocklist.
@@ -315,6 +317,24 @@ impl DriverBlocklist {
     }
 }
 
+/// Extracts a single `.vdb` vulnerable driver blocklist section from an in-memory PE image.
+///
+/// Returns `Ok(None)` if the PE carries no `.vdb` section. Rejects oversized or duplicate `.vdb`
+/// sections so ambiguous containers fail closed.
+pub fn extract_pe_vdb(mut pe_bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let pe = read_pe(&mut pe_bytes, &[".vdb"])?;
+    match pe.sections.as_slice() {
+        [] => Ok(None),
+        [section] => {
+            let Some(data) = section.data.as_ref() else {
+                bail!("PE '.vdb' section exceeds maximum readable size");
+            };
+            Ok(Some(data.clone()))
+        }
+        _ => bail!("PE image contains multiple '.vdb' sections"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,5 +437,30 @@ mod tests {
         assert!(DriverBlocklist::parse_unsigned(b"vdb,1,1\nunknown,foo\n").is_err());
         assert!(DriverBlocklist::parse_unsigned(b"vdb,1,1\nsha256,abcd\n").is_err());
         assert!(DriverBlocklist::parse_unsigned(b"vdb,1,1\nepoch,foo,0\n").is_err());
+    }
+
+    #[test]
+    fn extracts_single_vdb_section_from_pe() {
+        let payload = b"vdb,1,3\nserial,deadbeef\n\0";
+        let mut img = alloc::vec![0u8; 0x200];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        img[0x80..0x84].copy_from_slice(b"PE\0\0");
+        img[0x84..0x86].copy_from_slice(&crate::pe::PE_MACHINE_X86_64.to_le_bytes());
+        img[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        let sec = 0x80 + 24;
+        img[sec..sec + 4].copy_from_slice(b".vdb");
+        let len = payload.len() as u32;
+        img[sec + 8..sec + 12].copy_from_slice(&len.to_le_bytes());
+        img[sec + 16..sec + 20].copy_from_slice(&len.to_le_bytes());
+        img[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        img.extend_from_slice(payload);
+
+        let extracted = extract_pe_vdb(&img)
+            .expect("valid PE .vdb extracts")
+            .expect("section present");
+        assert_eq!(extracted.as_slice(), payload);
+        let parsed = DriverBlocklist::parse_unsigned(&extracted).unwrap();
+        assert_eq!(parsed.list_epoch, 3);
     }
 }
