@@ -161,6 +161,8 @@ impl MediaLoaderHandle {
 
         // Install a protocol interface for the device path.
         // This ensures it can be located by other EFI programs.
+        // SAFETY: `path` was leaked from a `Box` above and stays valid until explicitly
+        // uninstalled on error or when `MediaLoaderHandle` is dropped.
         let primary_handle = match unsafe {
             uefi::boot::install_protocol_interface(
                 None,
@@ -201,6 +203,8 @@ impl MediaLoaderHandle {
         let protocol = Box::leak(protocol);
 
         // Install a protocol interface for the load file protocol for the media loader protocol.
+        // SAFETY: `protocol` (and the `data` buffer it references) was leaked from a `Box`
+        // above and remains valid until uninstalled when `MediaLoaderHandle` is dropped.
         let secondary_handle = unsafe {
             uefi::boot::install_protocol_interface(
                 Some(primary_handle),

@@ -3,6 +3,7 @@
 
 // For some reason this triggers, and I can't figure out why.
 #![allow(rustdoc::bare_urls)]
+#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 #![no_std]
 extern crate alloc;
 
@@ -11,6 +12,9 @@ pub mod allocator;
 
 /// Installing a devicetree for the image that is started.
 pub mod devicetree;
+
+/// Safe RAII wrappers for UEFI timer events and bounded event waiting.
+pub mod events;
 
 /// RAII drop guard (compatible with Rust 1.100 `core::mem::DropGuard`).
 pub mod guard;

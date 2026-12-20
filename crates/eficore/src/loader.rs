@@ -7,8 +7,9 @@ use anyhow::{Context, Result, bail};
 use core::ffi::c_void;
 use core::ptr;
 use log::warn;
-use uefi::Handle;
 use uefi::proto::device_path::DevicePath;
+use uefi::proto::loaded_image::LoadedImage;
+use uefi::{CString16, Handle};
 use uefi_raw::{Boolean, Status};
 
 /// Represents EFI image sources generically.
@@ -216,4 +217,27 @@ impl ImageLoader {
         // Retrieve the handle from the result and make a new image handle.
         Ok(ImageHandle::new(handle))
     }
+}
+
+/// Installs `options` into `image_handle`'s [`LoadedImage`] protocol and synchronously starts
+/// the image, ensuring the UTF-16 options buffer remains alive for the full execution window.
+///
+/// The [`LoadedImage`] protocol handle is dropped before calling `StartImage` so the child
+/// image can open its own `LoadedImage` protocol exclusively.
+pub fn start_image_with_options(image_handle: Handle, options: &CString16) -> Result<()> {
+    let options_len =
+        u32::try_from(options.num_bytes()).context("chainloader options too large")?;
+    {
+        let mut loaded_image_protocol =
+            uefi::boot::open_protocol_exclusive::<LoadedImage>(image_handle)
+                .context("unable to open loaded image protocol")?;
+        // SAFETY: `options` is borrowed immutably across the synchronous `start_image` call
+        // below, so its buffer remains valid and unmodified until the child returns (or
+        // indefinitely if it exits Boot Services and never returns). `options_len` equals
+        // `options.num_bytes()` and fits in `u32`.
+        unsafe {
+            loaded_image_protocol.set_load_options(options.as_ptr().cast(), options_len);
+        }
+    }
+    uefi::boot::start_image(image_handle).context("unable to start image")
 }

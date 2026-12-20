@@ -53,14 +53,22 @@ impl<'a> ShimInput<'a> {
         match self {
             ShimInput::OwnedDataBuffer(path, _) => path.as_ref().map(|it| it.full_path.as_ref()),
             ShimInput::DataBuffer(path, _) => path.as_ref().map(|it| it.full_path.as_ref()),
-            ShimInput::SecurityHookBuffer(path, _) => {
-                path.map(|it| unsafe { DevicePath::from_ffi_ptr(it) })
+            ShimInput::SecurityHookBuffer(path, _) => path.map(|it| {
+                // SAFETY: `it` is a non-null `FfiDevicePath` supplied by firmware to the
+                // synchronous security hook and remains valid while `ShimInput` is processed.
+                unsafe { DevicePath::from_ffi_ptr(it) }
+            }),
+            ShimInput::SecurityHookPath(path) => {
+                // SAFETY: `*path` is a firmware-supplied `FfiDevicePath` valid for the
+                // duration of the synchronous security hook invocation.
+                unsafe { Some(DevicePath::from_ffi_ptr(*path)) }
             }
-            ShimInput::SecurityHookPath(path) => unsafe { Some(DevicePath::from_ffi_ptr(*path)) },
             ShimInput::ResolvedPath(path) => Some(path.full_path.as_ref()),
-            ShimInput::SecurityHookOwnedBuffer(path, _) => {
-                path.map(|it| unsafe { DevicePath::from_ffi_ptr(it) })
-            }
+            ShimInput::SecurityHookOwnedBuffer(path, _) => path.map(|it| {
+                // SAFETY: `it` is a non-null `FfiDevicePath` supplied by firmware to the
+                // synchronous security hook and remains valid while `ShimInput` is processed.
+                unsafe { DevicePath::from_ffi_ptr(it) }
+            }),
         }
     }
 

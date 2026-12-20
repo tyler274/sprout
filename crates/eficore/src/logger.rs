@@ -57,6 +57,9 @@ impl Log for Logger {
     /// Log the specified `record` to the output if one is set.
     fn log(&self, record: &Record) {
         // Acquire the output. If one is not set, we do nothing.
+        // SAFETY: `set_output` only stores a pointer to the global UEFI stdout protocol
+        // obtained from `uefi::system::with_stdout`, valid for the Boot Services lifetime.
+        // Logging runs on the single UEFI boot thread.
         let Some(output) = (unsafe { self.output().as_mut() }) else {
             return;
         };

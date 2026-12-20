@@ -192,6 +192,9 @@ impl SecurityHook {
         }
 
         // Construct a slice out of the file buffer and size.
+        // SAFETY: Firmware checked above guarantees `file_buffer` is non-null and `file_size > 0`,
+        // and the `EFI_SECURITY2_ARCH_PROTOCOL` contract guarantees the buffer stays valid for the
+        // duration of `file_authentication`.
         let buffer = unsafe { slice::from_raw_parts(file_buffer, file_size) };
 
         // Construct a shim input from the buffer and optional path.
