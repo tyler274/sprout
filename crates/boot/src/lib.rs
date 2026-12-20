@@ -188,6 +188,61 @@ fn register_zfs_bls_generator(
     );
 }
 
+/// Evaluates configured pre-boot DMA-lock and AMD SKINIT DRTM policies.
+///
+/// Live ACPI `IVRS`/`DMAR`, firmware DMA-lock, and CPUID `SKINIT` probes are not yet wired into
+/// UEFI boot code, so those capability flags report `false` honestly: `best-effort` logs explicit
+/// degradation and continues, while `required` fails closed.
+fn configure_core_isolation(config: &RootConfiguration, active_pcr_banks: u32) -> Result<()> {
+    use edera_sprout_bls::{DmaLockPolicy, DrtmPolicy, HardwareCapabilities};
+    use edera_sprout_config::security::SecurityPolicyMode;
+
+    let map_dma = |mode: SecurityPolicyMode| match mode {
+        SecurityPolicyMode::Disabled => DmaLockPolicy::Disabled,
+        SecurityPolicyMode::BestEffort => DmaLockPolicy::BestEffort,
+        SecurityPolicyMode::Required => DmaLockPolicy::Required,
+    };
+    let map_drtm = |mode: SecurityPolicyMode| match mode {
+        SecurityPolicyMode::Disabled => DrtmPolicy::Disabled,
+        SecurityPolicyMode::BestEffort => DrtmPolicy::BestEffort,
+        SecurityPolicyMode::Required => DrtmPolicy::Required,
+    };
+
+    let dma_policy = map_dma(config.security.dma_lock_policy);
+    let drtm_policy = map_drtm(config.security.drtm_policy);
+    if dma_policy == DmaLockPolicy::Disabled && drtm_policy == DrtmPolicy::Disabled {
+        return Ok(());
+    }
+
+    let caps = HardwareCapabilities {
+        iommu_dma_remap: false,
+        preboot_dma_lock: false,
+        amd_skinit: false,
+        tpm2_present: active_pcr_banks != 0,
+        tpm2_drtm_pcrs_available: false,
+    };
+    let plan = edera_sprout_bls::evaluate_security_plan(dma_policy, drtm_policy, caps, None);
+    info!(
+        "core isolation: dma_lock={:?} (iommu_dma_remap={}, preboot_dma_lock={}), \
+         drtm={:?} (amd_skinit={}, tpm2_present={}, tpm2_drtm_pcrs={})",
+        plan.dma_state,
+        caps.iommu_dma_remap,
+        caps.preboot_dma_lock,
+        plan.drtm_state,
+        caps.amd_skinit,
+        caps.tpm2_present,
+        caps.tpm2_drtm_pcrs_available
+    );
+    if !plan.should_boot {
+        bail!(
+            "core isolation policy refused boot: dma_lock={:?}, drtm={:?}",
+            plan.dma_state,
+            plan.drtm_state
+        );
+    }
+    Ok(())
+}
+
 /// Loads and activates the optional Authenticode-signed `.vdb` vulnerable driver blocklist.
 ///
 /// Fails closed when `[security].driver-blocklist-required = true` and the path is unset,
@@ -475,6 +530,9 @@ fn run(sbat_bytes: &[u8], reboot_on_error: &mut bool) -> Result<()> {
 
     // Execute the early phase.
     phase(context.clone(), &config.phases.early).context("unable to execute early phase")?;
+
+    // Evaluate optional pre-boot DMA-lock and AMD SKINIT DRTM policies before loading drivers.
+    configure_core_isolation(&config, active_pcr_banks)?;
 
     // Load the optional signed driver blocklist before loading any configured EFI drivers.
     configure_driver_blocklist(&config, context.root().loaded_image_path()?)?;

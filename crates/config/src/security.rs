@@ -1,7 +1,21 @@
 use alloc::string::String;
 use serde::{Deserialize, Serialize};
 
-/// Declarative pre-boot security settings controlling signed driver blocklist loading.
+/// Enforcement policy mode for pre-boot DMA locking and AMD SKINIT DRTM.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecurityPolicyMode {
+    /// Do not request or enforce this protection.
+    #[default]
+    Disabled,
+    /// Engage when supported; log degraded status and continue otherwise.
+    BestEffort,
+    /// Refuse to boot unless hardware and firmware support are present and validated.
+    Required,
+}
+
+/// Declarative pre-boot security settings controlling signed driver blocklist loading,
+/// pre-boot DMA locking, and AMD SKINIT DRTM policy evaluation.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SecurityConfiguration {
     /// Optional ESP path to an Authenticode-signed PE container carrying a `.vdb` section
@@ -15,6 +29,12 @@ pub struct SecurityConfiguration {
     /// Minimum accepted anti-rollback blocklist epoch (`>= 1`).
     #[serde(default = "default_min_epoch", rename = "driver-blocklist-min-epoch")]
     pub driver_blocklist_min_epoch: u32,
+    /// Policy controlling pre-boot DMA protection (IOMMU / firmware DMA lock).
+    #[serde(default, rename = "dma-lock-policy")]
+    pub dma_lock_policy: SecurityPolicyMode,
+    /// Policy controlling AMD SKINIT Dynamic Root of Trust for Measurement (DRTM).
+    #[serde(default, rename = "drtm-policy")]
+    pub drtm_policy: SecurityPolicyMode,
 }
 
 fn default_min_epoch() -> u32 {
@@ -27,6 +47,8 @@ impl Default for SecurityConfiguration {
             driver_blocklist: None,
             driver_blocklist_required: false,
             driver_blocklist_min_epoch: default_min_epoch(),
+            dma_lock_policy: SecurityPolicyMode::Disabled,
+            drtm_policy: SecurityPolicyMode::Disabled,
         }
     }
 }
@@ -59,10 +81,22 @@ mod tests {
             visitor.visit_some(self)
         }
 
+        fn deserialize_enum<V: Visitor<'de>>(
+            self,
+            _name: &'static str,
+            _variants: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            match self {
+                Self::Str(s) => visitor.visit_enum(s.into_deserializer()),
+                other => other.deserialize_any(visitor),
+            }
+        }
+
         serde::forward_to_deserialize_any! {
             bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
             bytes byte_buf unit unit_struct newtype_struct seq tuple tuple_struct
-            map struct enum identifier ignored_any
+            map struct identifier ignored_any
         }
     }
 
@@ -83,6 +117,8 @@ mod tests {
         assert_eq!(cfg.driver_blocklist, None);
         assert!(!cfg.driver_blocklist_required);
         assert_eq!(cfg.driver_blocklist_min_epoch, 1);
+        assert_eq!(cfg.dma_lock_policy, SecurityPolicyMode::Disabled);
+        assert_eq!(cfg.drtm_policy, SecurityPolicyMode::Disabled);
     }
 
     #[test]
@@ -91,6 +127,8 @@ mod tests {
             ("driver-blocklist", TestValue::Str("\\EFI\\sprout\\vdb.efi")),
             ("driver-blocklist-required", TestValue::Bool(true)),
             ("driver-blocklist-min-epoch", TestValue::U32(7)),
+            ("dma-lock-policy", TestValue::Str("best-effort")),
+            ("drtm-policy", TestValue::Str("required")),
         ];
         let map = MapDeserializer::<_, Error>::new(items.iter().copied());
         let cfg = SecurityConfiguration::deserialize(map).expect("security config deserializes");
@@ -100,5 +138,14 @@ mod tests {
         );
         assert!(cfg.driver_blocklist_required);
         assert_eq!(cfg.driver_blocklist_min_epoch, 7);
+        assert_eq!(cfg.dma_lock_policy, SecurityPolicyMode::BestEffort);
+        assert_eq!(cfg.drtm_policy, SecurityPolicyMode::Required);
+    }
+
+    #[test]
+    fn security_rejects_unknown_policy_mode() {
+        let items: &[(&str, TestValue<'_>)] = &[("drtm-policy", TestValue::Str("always"))];
+        let map = MapDeserializer::<_, Error>::new(items.iter().copied());
+        assert!(SecurityConfiguration::deserialize(map).is_err());
     }
 }

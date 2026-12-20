@@ -29,3 +29,8 @@ test = false
 name = "sprout-test-fail-uki"
 path = "src/fail_uki.rs"
 test = false
+
+[[bin]]
+name = "sprout-test-shim"
+path = "src/shim_stub.rs"
+test = false

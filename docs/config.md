@@ -616,19 +616,27 @@ drivers and enforced on every subsequent `ImageLoader::load()` call.
 driver-blocklist = "\\EFI\\sprout\\vdb.efi"
 driver-blocklist-required = true
 driver-blocklist-min-epoch = 1
+dma-lock-policy = "disabled"
+drtm-policy = "disabled"
 ```
 
-| Key                          | Default | What it does                                                                              |
-|------------------------------|---------|-------------------------------------------------------------------------------------------|
-| `driver-blocklist`           | unset   | ESP path to an Authenticode-signed PE container carrying a `.vdb` blocklist section.     |
-| `driver-blocklist-required`  | `false` | Abort boot if the blocklist path is unset, missing, unverifiable, or below minimum epoch. |
-| `driver-blocklist-min-epoch` | `1`     | Minimum accepted anti-rollback blocklist epoch (`>= 1`).                                  |
+| Key                          | Default      | What it does                                                                              |
+|------------------------------|--------------|-------------------------------------------------------------------------------------------|
+| `driver-blocklist`           | unset        | ESP path to an Authenticode-signed PE container carrying a `.vdb` blocklist section.     |
+| `driver-blocklist-required`  | `false`      | Abort boot if the blocklist path is unset, missing, unverifiable, or below minimum epoch. |
+| `driver-blocklist-min-epoch` | `1`          | Minimum accepted anti-rollback blocklist epoch (`>= 1`).                                  |
+| `dma-lock-policy`            | `"disabled"` | Pre-boot DMA protection policy (`"disabled"`, `"best-effort"`, or `"required"`).          |
+| `drtm-policy`                | `"disabled"` | AMD SKINIT DRTM policy (`"disabled"`, `"best-effort"`, or `"required"`).                  |
 
 When `driver-blocklist-required = false`, a missing or unverifiable blocklist logs a warning and boot
 continues. Verification requires Shim (`ShimLockProtocol`) to validate the enclosing PE signature; unsigned
 blocklists are never trusted. Sprout persists the highest verified epoch in the boot-services-only
 non-volatile UEFI variable `SproutDriverBlocklistMinEpoch` (`BOOTSERVICE_ACCESS | NON_VOLATILE`,
 without `RUNTIME_ACCESS`) and enforces `max(driver-blocklist-min-epoch, nv_epoch)` on subsequent boots.
+
+When `dma-lock-policy` or `drtm-policy` is set to `"best-effort"`, Sprout evaluates the capability
+model and logs explicit degradation if platform support is absent or not yet probed; `"required"`
+refuses to boot fail-closed.
 
 ## Strict mode
 

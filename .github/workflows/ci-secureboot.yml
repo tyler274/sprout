@@ -111,7 +111,8 @@ jobs:
           --bin sprout \
           --bin sprout-test-payload \
           --bin sprout-test-driver \
-          --bin sprout-test-fail-uki
+          --bin sprout-test-fail-uki \
+          --bin sprout-test-shim
         cargo build --target x86_64-unknown-linux-gnu -p edera-sprout-zfs --example make_zfs_image
         cargo build --manifest-path crates/nixos-tool/Cargo.toml
 
@@ -125,6 +126,7 @@ jobs:
         ./hack/dev/secureboot/test-redteam.sh debug
         ./hack/dev/secureboot/test-moss-uki.sh debug
         ./hack/dev/run/zfs-smoke.sh debug
+        ./hack/dev/run/core-isolation-smoke.sh debug
 
   kani-verify:
     name: kani formal verification (tier 2)
