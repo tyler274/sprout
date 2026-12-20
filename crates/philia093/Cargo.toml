@@ -1,0 +1,15 @@
+[package]
+name = "philia093"
+version = "0.1.0-alpha.1"
+edition = "2024"
+license = "Apache-2.0"
+description = "PhiLia093 UEFI bootloader — secure boot, Boot-on-ZFS, and core isolation (evolution of Sprout)"
+repository = "https://github.com/tyler274/sprout"
+readme = "README.md"
+keywords = ["uefi", "bootloader", "secure-boot", "zfs", "no-std"]
+categories = ["os", "no-std"]
+
+[dependencies]
+
+[lints]
+workspace = true

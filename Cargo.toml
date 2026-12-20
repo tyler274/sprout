@@ -7,6 +7,7 @@ members = [
   "crates/eficore-abi",
   "crates/bls",
   "crates/parsing",
+  "crates/philia093",
   "crates/zfs",
   "crates/test-payload",
 ]
