@@ -195,6 +195,7 @@ fn efi_main() -> Status {
     );
     report_secure_boot();
     report_bootloader_interface();
+    eficore::philia::log_installed_handoff_report();
     info!("LOAD_OPTIONS={}", read_load_options());
     report_tpm2();
     info!("SPROUT_TEST_PAYLOAD_OK");

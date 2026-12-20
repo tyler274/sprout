@@ -396,7 +396,7 @@ assert_grep "SB_ENFORCING=1" "${LOG_C1}" "Secure Boot enforcing"
 assert_grep "security posture: secure_boot=user \(enforcing\), shim=present" "${LOG_C1}" "ShimLockProtocol active"
 assert_grep "SPROUT_TEST_SHIM_VERIFY=SUCCESS" "${LOG_C1}" "OVMF Authenticode verified signed .vdb PE"
 assert_grep "loaded verified driver blocklist.*epoch=2, nv_epoch_ratcheted=2" "${LOG_C1}" "blocklist loaded and NV epoch ratcheted to 2"
-assert_grep "core isolation: dma_lock=UnprotectedDegraded \(iommu_dma_remap=false, preboot_dma_lock=false\), drtm=DegradedToStatic \{ reason: NoSkinitSupport \} \(amd_skinit=false, tpm2_present=true, tpm2_drtm_pcrs=false\)" "${LOG_C1}" "best-effort DMA/SKINIT degradation logged honestly"
+assert_grep "core isolation: dma_lock=UnprotectedDegraded \(acpi_rsdp=true, acpi_ivrs=false, acpi_dmar=false, iommu_dma_remap=false, preboot_dma_lock=false\), drtm=DegradedToStatic \{ reason: NoSkinitSupport \} \(amd_skinit=false, tpm2_present=true, tpm2_drtm_pcrs=false\)" "${LOG_C1}" "best-effort DMA/SKINIT degradation logged honestly"
 assert_grep "TCG2_EVENT pcr=5 alg=sha256 digest=${VDB_EPOCH2_SHA256} desc=sprout: driver blocklist" "${LOG_C1}" "signed .vdb PE measured into TPM2 PCR 5"
 assert_grep "SPROUT_TEST_PAYLOAD_OK" "${LOG_C1}" "payload booted cleanly"
 

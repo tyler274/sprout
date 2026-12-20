@@ -14,6 +14,7 @@ edera-sprout-bls.path = "../bls"
 edera-sprout-eficore-abi.path = "../eficore-abi"
 edera-sprout-zfs.path = "../zfs"
 log.workspace = true
+philia093.path = "../philia093"
 sha2.workspace = true
 spin.workspace = true
 uefi.workspace = true

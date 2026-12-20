@@ -29,6 +29,9 @@ pub mod logger;
 /// Raw UEFI `LoadFile2` media loader protocol registration.
 pub mod media_loader;
 
+/// ACPI DMA-table probing and PhiLia093 binary configuration table installation.
+pub mod philia;
+
 /// Shim lock protocol call and `EFI_SECURITY_ARCH{,2}` hook trampoline.
 pub mod shim;
 

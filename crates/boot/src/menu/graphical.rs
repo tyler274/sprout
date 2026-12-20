@@ -940,6 +940,12 @@ impl BootMenu for GraphicalMenu {
         }
 
         let mut screens = Screen::open_all(entries, self.enable_logo, self.enable_animation)?;
+        log::info!(
+            "graphical boot menu opened: screens={} logo={} animation={}",
+            screens.len(),
+            self.enable_logo,
+            self.enable_animation
+        );
         let mut mouse = self.enable_mouse.then(Mouse::open).flatten();
 
         let result = uefi::system::with_stdin(|input| {

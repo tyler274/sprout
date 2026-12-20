@@ -199,11 +199,12 @@ const fn map_secure_boot_mode(mode: eficore::secure::SecureBootMode) -> philia09
     }
 }
 
-/// Evaluates configured pre-boot DMA-lock and AMD SKINIT DRTM policies and records the
-/// observed outcome into `handoff`.
+/// Evaluates configured pre-boot DMA-lock and AMD SKINIT DRTM policies, probes ACPI `IVRS`/`DMAR`
+/// presence, and records the observed outcome into `handoff`.
 ///
-/// Live ACPI `IVRS`/`DMAR`, firmware DMA-lock, and CPUID `SKINIT` probes are not yet wired into
-/// UEFI boot code, so those capability flags report `false` honestly: `best-effort` logs explicit
+/// ACPI `IVRS`/`DMAR` presence only establishes that firmware advertised IOMMU tables. Active
+/// pre-boot DMA-lock enforcement and CPUID `SKINIT` probes are not yet wired into UEFI boot code,
+/// so `preboot_dma_lock` and `amd_skinit` remain `false` honestly: `best-effort` logs explicit
 /// degradation and continues, while `required` fails closed.
 fn configure_core_isolation(
     config: &RootConfiguration,
@@ -225,21 +226,27 @@ fn configure_core_isolation(
         philia093::DrtmPolicy::Required => DrtmPolicy::Required,
     };
 
+    let acpi = eficore::philia::probe_acpi_dma_tables();
     handoff.stage = philia093::BootStage::CoreIsolation;
     handoff.dma_policy = config.security.dma_lock_policy.to_dma_policy();
     handoff.drtm_policy = config.security.drtm_policy.to_drtm_policy();
     handoff.dma_locked = false;
     handoff.drtm_active = false;
     handoff.tpm2_pcr_banks = active_pcr_banks;
+    handoff.acpi_table_flags = acpi.to_acpi_flags();
 
     let dma_policy = map_dma(handoff.dma_policy);
     let drtm_policy = map_drtm(handoff.drtm_policy);
     if dma_policy == DmaLockPolicy::Disabled && drtm_policy == DrtmPolicy::Disabled {
+        info!(
+            "acpi dma probe: rsdp={} ivrs={} dmar={} (dma_lock/drtm disabled by policy)",
+            acpi.rsdp_found, acpi.ivrs_present, acpi.dmar_present
+        );
         return Ok(());
     }
 
     let caps = HardwareCapabilities {
-        iommu_dma_remap: false,
+        iommu_dma_remap: acpi.ivrs_present || acpi.dmar_present,
         preboot_dma_lock: false,
         amd_skinit: false,
         tpm2_present: active_pcr_banks != 0,
@@ -257,9 +264,13 @@ fn configure_core_isolation(
             .map_err(|err| anyhow::anyhow!("invalid SKINIT SLB range: {:?}", err))?;
     }
     info!(
-        "core isolation: dma_lock={:?} (iommu_dma_remap={}, preboot_dma_lock={}), \
-         drtm={:?} (amd_skinit={}, tpm2_present={}, tpm2_drtm_pcrs={})",
+        "core isolation: dma_lock={:?} (acpi_rsdp={}, acpi_ivrs={}, acpi_dmar={}, \
+         iommu_dma_remap={}, preboot_dma_lock={}), drtm={:?} (amd_skinit={}, tpm2_present={}, \
+         tpm2_drtm_pcrs={})",
         plan.dma_state,
+        acpi.rsdp_found,
+        acpi.ivrs_present,
+        acpi.dmar_present,
         caps.iommu_dma_remap,
         caps.preboot_dma_lock,
         plan.drtm_state,
@@ -1142,16 +1153,18 @@ fn run(sbat_bytes: &[u8], reboot_on_error: &mut bool) -> Result<()> {
             .reboot_on_error
             .should_reboot(consumed_tries_left);
 
-        // Finalize and fail-closed validate the canonical PhiLia093 handoff contract before
-        // executing entry actions.
+        // Finalize, fail-closed validate, and publish the canonical PhiLia093 handoff contract
+        // as an ACPI_RECLAIM EFI Configuration Table kept alive across entry execution.
         handoff.stage = philia093::BootStage::Handoff;
-        handoff
-            .validate()
+        let handoff_bytes = handoff
+            .to_bytes()
             .map_err(|err| anyhow::anyhow!("philia093 handoff contract invalid: {:?}", err))?;
+        let installed_handoff = eficore::philia::InstalledPhiliaHandoff::install(&handoff_bytes)?;
         info!(
             "philia093 handoff: version={} stage={} boot_pool={:?} secure_boot={:?} \
              dma={:?}(locked={}) drtm={:?}(active={}, slb=0x{:x}+{}) \
-             vdb=(req={}, loaded={}, epoch={}) tpm2_pcr_banks=0x{:08x}",
+             vdb=(req={}, loaded={}, epoch={}) acpi_flags=0x{:08x} \
+             tpm2_pcr_banks=0x{:08x} table=0x{:x} crc32=0x{:08x}",
             handoff.version,
             handoff.stage,
             handoff.boot_pool,
@@ -1165,15 +1178,19 @@ fn run(sbat_bytes: &[u8], reboot_on_error: &mut bool) -> Result<()> {
             handoff.driver_blocklist_required,
             handoff.driver_blocklist_loaded,
             handoff.driver_blocklist_epoch,
-            handoff.tpm2_pcr_banks
+            handoff.acpi_table_flags,
+            handoff.tpm2_pcr_banks,
+            installed_handoff.addr(),
+            installed_handoff.crc32()
         );
 
-        // Execute all the actions for the selected entry.
+        // Execute all the actions for the selected entry while `installed_handoff` stays live.
         for action in &entry.declaration().actions {
             let action = entry_context.stamp(action);
             actions::execute(entry_context.clone(), &action)
                 .context(format!("unable to execute action '{}'", action))?;
         }
+        drop(installed_handoff);
 
         // Once the image returns, which is not usual, systemd-boot shows the menu again and waits,
         // while outside of strict mode Sprout goes on to exit to the firmware.

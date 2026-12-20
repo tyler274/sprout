@@ -34,6 +34,9 @@ pub mod partition;
 /// Path handling for UEFI.
 pub mod path;
 
+/// ACPI DMA-table probing and PhiLia093 configuration table installation.
+pub mod philia;
+
 /// platform: Integration or support code for specific hardware platforms.
 pub mod platform;
 
