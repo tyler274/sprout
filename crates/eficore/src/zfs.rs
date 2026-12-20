@@ -1,6 +1,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use anyhow::{Context, Result, anyhow};
+use core::sync::atomic::{AtomicBool, Ordering};
 use edera_sprout_bls::{PeImage, ReadAt, read_pe_with_limit};
 pub use edera_sprout_zfs::{
     BlockDevice, DatasetKey, OpenedDataset, ZfsError, ZfsPool, ZfsUri, ZfsVdev, ZplDirEntry,
@@ -9,6 +10,7 @@ pub use edera_sprout_zfs::{
     read_file_exact_at, resolve_dataset_spec, split_parent,
 };
 use uefi::Handle;
+use uefi::boot::SearchType;
 use uefi::proto::media::block::BlockIO;
 
 /// Maximum bytes transferred in a single `EFI_BLOCK_IO_PROTOCOL.ReadBlocks` call.
@@ -148,9 +150,25 @@ pub fn discover_block_devices() -> Result<Vec<UefiBlockDevice>> {
     Ok(devices)
 }
 
+/// Ensures every UEFI handle is connected once before probing ZFS devices so secondary disks
+/// skipped by firmware fast-boot (for example `bootindex` booting the Stage-1 ESP before other
+/// NVMe/virtio-blk disks) are visible to single, mirror, and RAIDZ pool assembly.
+fn ensure_all_controllers_connected() {
+    static CONNECTED: AtomicBool = AtomicBool::new(false);
+    if CONNECTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(handles) = uefi::boot::locate_handle_buffer(SearchType::AllHandles) {
+        for &handle in handles.iter() {
+            let _ = uefi::boot::connect_controller(handle, &[], None, true);
+        }
+    }
+}
+
 /// Opens the named OpenZFS pool read-only across all discovered UEFI `BlockIO` partitions/disks
 /// (single, mirror, or RAIDZ1/RAIDZ2).
 pub fn open_pool(pool_name: &str) -> Result<ZfsPool<ZfsVdev<UefiBlockDevice>>> {
+    ensure_all_controllers_connected();
     let devices = discover_block_devices()?;
     open_pool_from_devices(pool_name, devices)
 }
