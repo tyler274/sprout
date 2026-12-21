@@ -65,7 +65,7 @@ pub fn prepare_unsigned_uki(gen_spec: &GenerationSpec, work_dir: &Path) -> Resul
     )
 }
 
-/// Prepares an unsigned PE/UKI binary for an extra boot profile (e.g. Moss, Linux UKI, or rescue).
+/// Prepares an unsigned PE/UKI binary for an extra boot profile (e.g. Elysia, Linux UKI, or rescue).
 pub fn prepare_unsigned_profile(profile: &ExtraProfileSpec, work_dir: &Path) -> Result<PathBuf> {
     if let Some(efi_binary) = &profile.efi_binary {
         if !efi_binary.is_file() {

@@ -566,11 +566,12 @@ in
               type = lib.types.enum [
                 "efi"
                 "linux-uki"
+                "elysia"
                 "moss"
                 "rescue"
               ];
               default = "efi";
-              description = "Profile kind (`efi`, `linux-uki`, `moss`, or `rescue`).";
+              description = "Profile kind (`efi`, `linux-uki`, `elysia`, `rescue`; legacy alias `moss` retained for backward compatibility).";
             };
             title = lib.mkOption {
               type = lib.types.str;
@@ -580,7 +581,7 @@ in
               type = lib.types.nullOr lib.types.path;
               default = null;
               description = ''
-                Pre-built PE/EFI binary or UKI (e.g., Moss kernel `x86_64` EFI/UKI or custom rescue
+                Pre-built PE/EFI binary or UKI (e.g., Elysia kernel `x86_64` EFI/UKI or custom rescue
                 binary) to sign and install. Mutually optional with `kernel`.
               '';
             };
@@ -660,7 +661,7 @@ in
       default = { };
       description = ''
         Additional signed EFI/UKI boot profiles installed alongside NixOS Linux generations
-        (supporting signed Linux UKIs, signed `moss-kernel` `x86_64` EFI/UKI entries, and signed
+        (supporting signed Linux UKIs, signed Elysia `x86_64` EFI/UKI entries, and signed
         rescue/ZFS-rollback entries in one unified `sprout.toml` + BLS layout).
       '';
     };

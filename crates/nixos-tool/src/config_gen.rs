@@ -140,7 +140,7 @@ pub fn render_sprout_toml(
         generators.insert("nixos-bls".into(), Value::Table(gen_decl));
     }
 
-    // Extra profiles (dual-kernel Linux + Moss, rescue/ZFS-rollback, custom UEFI payloads).
+    // Extra profiles (dual-kernel Linux + Elysia, rescue/ZFS-rollback, custom UEFI payloads).
     // Profiles installed directly into \EFI\Linux\ (`install_as_bls_uki = true`) are discovered
     // natively by the BLS Type #2 generator and do not need duplicate static entries here.
     let mut entries = Map::new();

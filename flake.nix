@@ -126,9 +126,16 @@
                       provides = "filesystems";
                     };
                     extraProfiles = {
+                      elysia = {
+                        kind = "elysia";
+                        title = "Elysia Kernel (x86_64)";
+                        efiBinary = dummyMossEfi;
+                        sortKey = "elysia";
+                        options = [ "console=ttyS0" ];
+                      };
                       moss = {
                         kind = "moss";
-                        title = "Moss Kernel (x86_64)";
+                        title = "Elysia Kernel (legacy alias)";
                         efiBinary = dummyMossEfi;
                         sortKey = "moss";
                         options = [ "console=ttyS0" ];
@@ -159,6 +166,7 @@
             assert evaledSystem.config.boot.sprout.bootCounting.tries == 3;
             assert evaledSystem.config.boot.sprout.tpm2.stablePcr5 == true;
             assert evaledSystem.config.boot.sprout.rescueProfile.enable == true;
+            assert evaledSystem.config.boot.sprout.extraProfiles.elysia.kind == "elysia";
             assert evaledSystem.config.boot.sprout.extraProfiles.moss.kind == "moss";
             assert evaledSystem.config.boot.sprout.extraProfiles.linux-alt.kind == "linux-uki";
             pkgs.runCommand "sprout-nixos-module-eval-check" { } ''

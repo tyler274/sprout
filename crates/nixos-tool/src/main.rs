@@ -282,7 +282,7 @@ fn run_install(args: &InstallArgs) -> Result<()> {
             println!("[uki] {} ({:?})", rel, outcome);
         }
 
-        // 4. Sign and install extra profiles (Linux UKI, Moss x86_64 EFI/UKI, rescue/ZFS-rollback).
+        // 4. Sign and install extra profiles (Linux UKI, Elysia x86_64 EFI/UKI, rescue/ZFS-rollback).
         for profile in &manifest.extra_profiles {
             let unsigned_bin = prepare_unsigned_profile(profile, &uki_work_dir)?;
             if profile.install_as_bls_uki {

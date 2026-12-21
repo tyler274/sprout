@@ -10,7 +10,7 @@
 [![Upstream](https://img.shields.io/badge/fork%20of-Edera%20Sprout-f5d69b?style=for-the-badge&labelColor=3d2142)](https://github.com/edera-dev/sprout)
 [![License](https://img.shields.io/badge/license-Apache%202.0-ffd9e8?style=for-the-badge&labelColor=3d2142)](LICENSE)
 
-<sub>**Elysian Systems Stack:** **Sprout** (Hi♪ Love Elf♥) · [moss](https://github.com/tyler274/moss-kernel) (Miss Pink Elf♪) · [ElyLD](https://github.com/tyler274/ElyLD) (Miss Pink Elf♪) · [ElyMalloc](https://github.com/tyler274/ElyMalloc) (Hi♪ Love Elf♥)</sub>
+<sub>**Elysian Systems Stack:** **Sprout** (Hi♪ Love Elf♥) · [Elysia](https://github.com/tyler274/moss-kernel) (Miss Pink Elf♪) · [ElyLD](https://github.com/tyler274/ElyLD) (Miss Pink Elf♪) · [ElyMalloc](https://github.com/tyler274/ElyMalloc) (Hi♪ Love Elf♥)</sub>
 
 </div>
 

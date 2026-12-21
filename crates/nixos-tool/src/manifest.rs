@@ -161,19 +161,21 @@ pub enum ProfileKind {
     Efi,
     /// Signed Linux Unified Kernel Image (assembled from kernel/initrd or pre-built).
     LinuxUki,
-    /// Signed Moss kernel EFI/UKI entry.
+    /// Signed Elysia kernel EFI/UKI entry (preferred name).
+    Elysia,
+    /// Legacy alias for signed Elysia kernel EFI/UKI entry (`moss`).
     Moss,
     /// Signed rescue or ZFS-rollback entry.
     Rescue,
 }
 
-/// Extra boot profile hook supporting dual-kernel Linux + Moss, rescue/ZFS-rollback, and custom
+/// Extra boot profile hook supporting dual-kernel Linux + Elysia, rescue/ZFS-rollback, and custom
 /// signed EFI/UKI payloads in one unified `sprout.toml` + BLS layout.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtraProfileSpec {
     /// Stable profile identifier (used for action/entry names and ESP filename).
     pub id: String,
-    /// Semantic profile kind (`efi`, `linux-uki`, `moss`, `rescue`).
+    /// Semantic profile kind (`efi`, `linux-uki`, `elysia`, `rescue`; legacy alias `moss`).
     #[serde(default)]
     pub kind: ProfileKind,
     /// Menu display title.
@@ -389,6 +391,19 @@ mod tests {
         );
         assert_eq!(manifest.extra_profiles[1].kind, ProfileKind::Rescue);
         assert!(manifest.extra_profiles[1].embeds_initrd_in_uki());
+    }
+
+    #[test]
+    fn elysia_profile_kind_parses_alongside_legacy_moss() {
+        let json = r#"{
+            "id": "elysia",
+            "kind": "elysia",
+            "title": "Elysia Kernel (x86_64)",
+            "efi_binary": "/nix/store/abc-elysia.efi"
+        }"#;
+        let spec: ExtraProfileSpec = serde_json::from_str(json).expect("parse elysia profile");
+        assert_eq!(spec.kind, ProfileKind::Elysia);
+        assert_eq!(spec.esp_efi_filename(), "sprout-profile-elysia.efi");
     }
 
     #[test]

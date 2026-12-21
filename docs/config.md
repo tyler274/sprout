@@ -458,10 +458,10 @@ When the pool opens, Sprout sets the value `$zfs-root` to `zfs:<dataset>[@<snaps
 it in manual BLS generators, `chainload`, and `edera` paths, or write `zfs:` URIs directly:
 
 ```toml
-[generators.moss]
+[generators.elysia]
 bls.path = "$zfs-root\\loader"
 bls.entry.title = "$title"
-bls.entry.actions = ["boot-moss"]
+bls.entry.actions = ["boot-elysia"]
 ```
 
 Path segments after `:/` accept backslashes or forward slashes and are normalized to POSIX paths for ZPL
