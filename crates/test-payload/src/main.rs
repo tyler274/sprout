@@ -160,7 +160,7 @@ fn report_tpm2() {
         }
 
         if let Ok(desc) = core::str::from_utf8(event.event_data())
-            && desc.starts_with("sprout:")
+            && (desc.starts_with("sprout:") || desc.starts_with("philia093:"))
         {
             for (alg, digest) in event.digests() {
                 if alg == AlgorithmId::SHA256 {

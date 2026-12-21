@@ -385,7 +385,7 @@ assert_grep "SPROUT_TEST_PAYLOAD_OK" "signed NixOS UKI generation booted"
 assert_grep "SB_ENFORCING=1" "Secure Boot enforcing inside booted UKI"
 assert_grep "BLI_ENTRY_SELECTED=nixos-generation-3\.efi" "default current NixOS generation 3 booted"
 assert_grep "TPM2_PRESENT=1" "virtual TPM2 detected"
-assert_grep "TCG2_EVENT pcr=5 alg=sha256 digest=${EXPECTED_TOML_SHA256} desc=sprout: configuration file" "generated sprout.toml measured into PCR 5"
+assert_grep "TCG2_EVENT pcr=5 alg=sha256 digest=${EXPECTED_TOML_SHA256} desc=philia093: configuration file" "generated sprout.toml measured into PCR 5"
 assert_grep "TCG2_EVENT pcr=5 alg=sha256 digest=${EXPECTED_LOADER_CONF_SHA256} desc=sprout: loader\.conf" "generated loader.conf measured into PCR 5"
 
 echo "PASS: philia093-nixos-tool E2E (install + safe GC + verify + idempotency + OVMF Secure Boot + swtpm PCR 5)"

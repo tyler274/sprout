@@ -437,7 +437,7 @@ for pcr in 4 5 7 12; do
 done
 
 # Verify exact SHA-256 digests in the TCG2 v2 event log match host-computed hashes byte-for-byte.
-assert_grep "TCG2_EVENT pcr=5 alg=sha256 digest=${EXPECTED_TOML_SHA256} desc=sprout: configuration file" "${SERIAL_LOG}" "PCR 5 sprout.toml SHA-256 event log digest"
+assert_grep "TCG2_EVENT pcr=5 alg=sha256 digest=${EXPECTED_TOML_SHA256} desc=philia093: configuration file" "${SERIAL_LOG}" "PCR 5 sprout.toml SHA-256 event log digest"
 assert_grep "TCG2_EVENT pcr=5 alg=sha256 digest=${EXPECTED_LOADER_CONF_SHA256} desc=sprout: loader\.conf" "${SERIAL_LOG}" "PCR 5 loader.conf SHA-256 event log digest"
 assert_grep "TCG2_EVENT pcr=12 alg=sha256 digest=${EXPECTED_OPTS_SHA256} desc=sprout: chainload options" "${SERIAL_LOG}" "PCR 12 chainload options SHA-256 event log digest"
 echo "  PASS: Case 1 (direct custom-key signed boot + PCR 4/5/7/12 + exact TCG2 event-log digests)"
