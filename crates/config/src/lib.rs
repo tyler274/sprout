@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod actions;
 pub mod drivers;
+pub mod eac;
 pub mod entries;
 pub mod extractors;
 pub mod generators;

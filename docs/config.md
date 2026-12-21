@@ -638,6 +638,39 @@ When `dma-lock-policy` or `drtm-policy` is set to `"best-effort"`, Sprout evalua
 model and logs explicit degradation if platform support is absent or not yet probed; `"required"`
 refuses to boot fail-closed.
 
+### `[security.eac]`
+
+Optional `elysian-eac` Unified Kernel Image (UKI) hardening profile. Defaults to `mode = "disabled"`
+so standard boot behavior is unchanged. See [elysian-eac-uki-profile.md](security/elysian-eac-uki-profile.md)
+for the enforcing baseline and offline HSM secrets policy.
+
+```toml
+[security.eac]
+mode = "enforce"
+profile-name = "elysian-eac"
+lockdown-mode = "integrity"
+module-sig-enforce = true
+kexec-load-disabled = true
+iommu-passthrough = false
+secure-boot-required = true
+tpm-pcr-policy-required = true
+pcr-mask = 18581
+ca-min-epoch = 1
+```
+
+| Key                       | Default         | What it does                                                                              |
+|---------------------------|-----------------|-------------------------------------------------------------------------------------------|
+| `mode`                    | `"disabled"`    | Activation mode: `"disabled"`, `"audit"`, or `"enforce"` (fail-closed validation).        |
+| `profile-name`            | `"elysian-eac"` | Logical profile identifier measured into TPM2 PCR 11.                                     |
+| `lockdown-mode`           | `"integrity"`   | Minimum kernel lockdown token (`"integrity"` or `"confidentiality"`).                     |
+| `module-sig-enforce`      | `true`          | Require `module.sig_enforce=1` when enforcing.                                            |
+| `kexec-load-disabled`     | `true`          | Require `kexec_load_disabled=1` when enforcing.                                           |
+| `iommu-passthrough`       | `false`         | Must remain `false` when enforcing (`iommu.passthrough=0`).                               |
+| `secure-boot-required`    | `true`          | Require UEFI Secure Boot verification prior to handoff when enforcing.                    |
+| `tpm-pcr-policy-required` | `true`          | Require TPM2 PCR policy sealing/attestation when enforcing.                               |
+| `pcr-mask`                | `18581`         | Bitmask of bound TPM2 PCRs (default covers PCRs 0, 2, 4, 7, 11, and 14; `0x4895`).        |
+| `ca-min-epoch`            | `1`             | Minimum accepted local CA anti-rollback epoch (`>= 1`).                                   |
+
 ## Strict mode
 
 By default Sprout departs from systemd-boot in a few places, where it is friendlier or safer for a

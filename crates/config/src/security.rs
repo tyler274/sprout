@@ -1,3 +1,4 @@
+use crate::eac::EacUkiProfile;
 use alloc::string::String;
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +78,9 @@ pub struct SecurityConfiguration {
     /// Policy controlling AMD SKINIT Dynamic Root of Trust for Measurement (DRTM).
     #[serde(default, rename = "drtm-policy")]
     pub drtm_policy: SecurityPolicyMode,
+    /// Opt-in `elysian-eac` UKI hardening profile settings (`[security.eac]`).
+    #[serde(default)]
+    pub eac: EacUkiProfile,
 }
 
 impl SecurityConfiguration {
@@ -111,6 +115,7 @@ impl Default for SecurityConfiguration {
             driver_blocklist_min_epoch: default_min_epoch(),
             dma_lock_policy: SecurityPolicyMode::Disabled,
             drtm_policy: SecurityPolicyMode::Disabled,
+            eac: EacUkiProfile::default(),
         }
     }
 }
