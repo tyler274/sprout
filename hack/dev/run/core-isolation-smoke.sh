@@ -79,14 +79,14 @@ if [[ "${SKIP_BUILD}" != "1" ]]; then
 	(
 		cd "${ROOT_DIR}"
 		cargo build --target x86_64-unknown-uefi "${CARGO_PROFILE_ARGS[@]}" \
-			--bin sprout \
+			--bin philia093 \
 			--bin sprout-test-payload \
 			--bin sprout-test-driver \
 			--bin sprout-test-shim
 	)
 fi
 
-SPROUT_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout.efi"
+SPROUT_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/philia093.efi"
 PAYLOAD_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-payload.efi"
 DRIVER_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-driver.efi"
 SHIM_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-shim.efi"

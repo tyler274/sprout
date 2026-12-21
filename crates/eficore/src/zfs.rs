@@ -2,8 +2,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use anyhow::{Context, Result, anyhow};
 use core::sync::atomic::{AtomicBool, Ordering};
-use edera_sprout_bls::{PeImage, ReadAt, read_pe_with_limit};
-pub use edera_sprout_zfs::{
+use philia093_bls::{PeImage, ReadAt, read_pe_with_limit};
+pub use philia093_zfs::{
     BlockDevice, DatasetKey, OpenedDataset, ZfsError, ZfsPool, ZfsUri, ZfsVdev, ZplDirEntry,
     ZplFilesystem, ZplNodeType, format_zfs_root, is_zfs_uri, join_zfs_path, normalize_zfs_path,
     open_pool_from_devices, path_exists as zpl_path_exists, read_dir_optional, read_file_bytes,

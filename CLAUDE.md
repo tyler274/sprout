@@ -1,4 +1,4 @@
-# Sprout
+# PhiLia093 (fork of Edera Sprout)
 
 Sprout is a programmable UEFI bootloader written in Rust, for `x86_64` and `aarch64`. It is a `no_std` workspace
 built for the `*-unknown-uefi` targets, so it cannot be run or tested like a normal binary.
@@ -7,7 +7,7 @@ After changing configuration, run the `update-config-docs` skill to keep docs/co
 
 ## Layout
 
-- `crates/boot`: the bootloader entrypoint (`edera-sprout-boot`).
+- `crates/boot`: the bootloader entrypoint (`philia093-boot`).
 - `crates/bls`: Boot Loader Specification parsing and sorting.
 - `crates/build`: build logic.
 - `crates/config`: serialization structures for the Sprout configuration file.

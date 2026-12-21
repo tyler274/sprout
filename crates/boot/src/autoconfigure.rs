@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use anyhow::{Context, Result};
-use edera_sprout_config::RootConfiguration;
 use log::warn;
+use philia093_config::RootConfiguration;
 use uefi::Handle;
 use uefi::fs::FileSystem;
 use uefi::proto::device_path::DevicePath;

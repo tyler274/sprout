@@ -1,4 +1,4 @@
-//! Host integration tests for `edera-sprout-zfs` against real synthetic OpenZFS pool layouts
+//! Host integration tests for `philia093-zfs` against real synthetic OpenZFS pool layouts
 //! (single-disk, 2-way mirror, and 3-disk RAIDZ1) including BLS/UKI/kernel/initrd/snapshot reads
 //! and corrupt-member failover.
 #![forbid(unsafe_code)]
@@ -6,11 +6,11 @@
 mod common;
 
 use common::{PoolTopology, build_populated_pool, corrupt_payload_byte, read_all_bytes};
-use edera_sprout_zfs::{
+use moss_zfs::VecDevice;
+use philia093_zfs::{
     DatasetKey, ZfsVdev, ZplFilesystem, open_pool_from_devices, path_exists, read_dir_optional,
     read_file_bytes, read_file_exact_at, resolve_dataset_spec,
 };
-use moss_zfs::VecDevice;
 
 const BLS_ENTRY_V1: &[u8] =
     b"title Moss Snapshot V1\nlinux /vmlinuz\ninitrd /initrd.img\noptions root=ZFS=rpool/ROOT\n";

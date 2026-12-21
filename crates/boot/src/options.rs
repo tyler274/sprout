@@ -1,14 +1,22 @@
 use alloc::string::{String, ToString};
 use anyhow::{Result, bail};
 use core::cell::Cell;
-use edera_sprout_config::MenuStyle;
 use jaarg::{
     HelpWriter, HelpWriterContext, Opt, Opts, ParseControl, ParseResult, StandardFullHelpWriter,
 };
 use log::{info, warn};
+use philia093_config::MenuStyle;
 
-/// Default configuration file path.
-const DEFAULT_CONFIG_PATH: &str = "\\sprout.toml";
+/// Primary default configuration file path.
+pub const DEFAULT_CONFIG_PATH: &str = "\\EFI\\philia093\\philia093.toml";
+
+/// Legacy fallback configuration file paths tried when [`DEFAULT_CONFIG_PATH`]
+/// is absent and no explicit `--config` argument was supplied.
+pub const FALLBACK_CONFIG_PATHS: &[&str] = &[
+    "\\philia093.toml",
+    "\\EFI\\sprout\\sprout.toml",
+    "\\sprout.toml",
+];
 
 /// The parsed options of sprout.
 #[derive(Debug)]

@@ -3,9 +3,6 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 use anyhow::{Context, Result, bail};
-use edera_sprout_config::actions::chainload::ChainloadConfiguration;
-use edera_sprout_config::actions::edera::EderaConfiguration;
-use edera_sprout_parsing::{append_initrd, build_xen_config, combine_options, empty_is_none};
 use eficore::media_loader::{
     MediaLoaderHandle,
     constants::xen::{
@@ -13,6 +10,9 @@ use eficore::media_loader::{
     },
 };
 use eficore::platform::tpm::PlatformTpm;
+use philia093_config::actions::chainload::ChainloadConfiguration;
+use philia093_config::actions::edera::EderaConfiguration;
+use philia093_parsing::{append_initrd, build_xen_config, combine_options, empty_is_none};
 use uefi::Guid;
 
 /// Register a media loader for the provided `bytes` with the vendor `guid`.

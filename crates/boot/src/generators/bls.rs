@@ -10,11 +10,11 @@ use alloc::{
 use anyhow::{Context, Result};
 use core::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use core::{cmp::Ordering, str::FromStr};
-use edera_sprout_bls::{
+use log::{info, warn};
+use philia093_bls::{
     BlsEntry, BootCounter, is_reserved_entry_name, profile_id_suffix, sort_bls, strip_extension,
 };
-use edera_sprout_config::generators::bls::BlsConfiguration;
-use log::{info, warn};
+use philia093_config::generators::bls::BlsConfiguration;
 use uefi::{
     CString16, cstr16,
     fs::{FileSystem, PathBuf},
@@ -24,10 +24,10 @@ use uefi::{
 
 /// The PE machine type of the images that can boot on this machine.
 #[cfg(target_arch = "x86_64")]
-pub(crate) const PE_MACHINE: u16 = edera_sprout_bls::PE_MACHINE_X86_64;
+pub(crate) const PE_MACHINE: u16 = philia093_bls::PE_MACHINE_X86_64;
 /// The PE machine type of the images that can boot on this machine.
 #[cfg(target_arch = "aarch64")]
-pub(crate) const PE_MACHINE: u16 = edera_sprout_bls::PE_MACHINE_AARCH64;
+pub(crate) const PE_MACHINE: u16 = philia093_bls::PE_MACHINE_AARCH64;
 
 pub(crate) mod uki;
 

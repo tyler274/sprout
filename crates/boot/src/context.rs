@@ -6,9 +6,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use anyhow::anyhow;
 use anyhow::{Result, bail};
-use edera_sprout_config::actions::ActionDeclaration;
-use edera_sprout_parsing::stamp_values;
 use eficore::platform::timer::PlatformTimer;
+use philia093_config::actions::ActionDeclaration;
+use philia093_parsing::stamp_values;
 use uefi::proto::device_path::DevicePath;
 
 /// The maximum number of iterations that can be performed in [SproutContext::finalize].

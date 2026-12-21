@@ -4,9 +4,9 @@ use crate::generators::list;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use anyhow::Result;
-use edera_sprout_config::generators::list::ListConfiguration;
-use edera_sprout_config::generators::matrix::MatrixConfiguration;
-use edera_sprout_parsing::build_matrix;
+use philia093_config::generators::list::ListConfiguration;
+use philia093_config::generators::matrix::MatrixConfiguration;
+use philia093_parsing::build_matrix;
 
 /// Generates a set of entries using the specified `matrix` configuration in the `context`.
 pub fn generate(

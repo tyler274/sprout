@@ -3,9 +3,9 @@ use crate::context::SproutContext;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
-use edera_sprout_bls::profile_entry_id;
-use edera_sprout_config::entries::EntryDeclaration;
-use edera_sprout_parsing::{fnmatch_ignore_case, glob_match};
+use philia093_bls::profile_entry_id;
+use philia093_config::entries::EntryDeclaration;
+use philia093_parsing::{fnmatch_ignore_case, glob_match};
 
 /// Represents an entry that is stamped and ready to be booted.
 #[derive(Clone)]

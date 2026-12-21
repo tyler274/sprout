@@ -3,17 +3,17 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use alloc::{format, vec};
 use anyhow::{Context, Result};
-use edera_sprout_config::RootConfiguration;
-use edera_sprout_config::actions::ActionDeclaration;
-use edera_sprout_config::actions::chainload::ChainloadConfiguration;
-use edera_sprout_config::entries::EntryDeclaration;
-use edera_sprout_config::generators::GeneratorDeclaration;
-use edera_sprout_config::generators::list::ListConfiguration;
-use edera_sprout_parsing::{
+use log::warn;
+use philia093_config::RootConfiguration;
+use philia093_config::actions::ActionDeclaration;
+use philia093_config::actions::chainload::ChainloadConfiguration;
+use philia093_config::entries::EntryDeclaration;
+use philia093_config::generators::GeneratorDeclaration;
+use philia093_config::generators::list::ListConfiguration;
+use philia093_parsing::{
     LINUX_INITRAMFS_PREFIXES, LINUX_KERNEL_PREFIXES, initramfs_candidates, match_kernel_prefix,
     unique_hash,
 };
-use log::warn;
 use uefi::CString16;
 use uefi::fs::{FileSystem, Path, PathBuf};
 use uefi::proto::device_path::DevicePath;

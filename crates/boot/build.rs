@@ -1,4 +1,4 @@
-use edera_sprout_build::{generate_logo_module, generate_sbat_module};
+use philia093_build::{generate_logo_module, generate_sbat_module};
 
 /// Build script entry point for Sprout.
 fn main() {

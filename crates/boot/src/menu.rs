@@ -4,12 +4,12 @@ use crate::menu::graphical::GraphicalMenu;
 use crate::menu::simple::SimpleMenu;
 use anyhow::{Context, Result};
 use core::time::Duration;
-use edera_sprout_config::{GraphicalMenuConfiguration, MenuStyle};
 use eficore::bootloader_interface::BootloaderInterface;
 use eficore::events::OwnedTimerEvent;
 pub use eficore::events::wait_for_events;
 use eficore::platform::timer::PlatformTimer;
 use log::warn;
+use philia093_config::{GraphicalMenuConfiguration, MenuStyle};
 use uefi::proto::console::text::{Input, Key};
 
 /// basic: A menu that prints the entries and selects them by number.

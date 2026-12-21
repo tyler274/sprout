@@ -1,4 +1,4 @@
-//! Bounded Kani formal verification proofs and matching host unit tests for `edera-sprout-bls`.
+//! Bounded Kani formal verification proofs and matching host unit tests for `philia093-bls`.
 //!
 //! Covers the highest-consequence bootloader invariants:
 //! - `+tries-done` boot-counter parsing, rendering, and monotone decrement termination.

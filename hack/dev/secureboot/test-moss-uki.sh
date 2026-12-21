@@ -36,7 +36,7 @@ RUST_PROFILE="${1:-${RUST_PROFILE:-debug}}"
 TARGET_SUBDIR="${RUST_PROFILE}"
 [ "${RUST_PROFILE}" = "dev" ] && TARGET_SUBDIR="debug"
 
-SPROUT_EFI="${REPO_ROOT}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout.efi"
+SPROUT_EFI="${REPO_ROOT}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/philia093.efi"
 PAYLOAD_EFI="${REPO_ROOT}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-payload.efi"
 MOSS_EFI="${MOSS_EFI:-}"
 
@@ -84,7 +84,7 @@ detect_ovmf() {
 }
 
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
-	cargo build --target x86_64-unknown-uefi --bin sprout --bin sprout-test-payload
+	cargo build --target x86_64-unknown-uefi --bin philia093 --bin sprout-test-payload
 fi
 
 [ -f "${SPROUT_EFI}" ] || die "missing ${SPROUT_EFI}"

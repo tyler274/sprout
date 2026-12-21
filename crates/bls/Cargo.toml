@@ -2,7 +2,7 @@
 # so that the contents can be unit-testable on non-UEFI target hosts.
 # Do not add uefi or uefi-raw as dependencies.
 [package]
-name = "edera-sprout-bls"
+name = "philia093-bls"
 description = "Sprout BLS Utilities (UEFI-free)"
 license.workspace = true
 version.workspace = true
@@ -17,5 +17,5 @@ anyhow.workspace = true
 workspace = true
 
 [lib]
-name = "edera_sprout_bls"
+name = "philia093_bls"
 path = "src/lib.rs"

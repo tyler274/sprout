@@ -1,11 +1,11 @@
 use alloc::string::ToString;
 use alloc::{format, vec};
 use anyhow::{Context, Result};
-use edera_sprout_config::RootConfiguration;
-use edera_sprout_config::actions::ActionDeclaration;
-use edera_sprout_config::actions::chainload::ChainloadConfiguration;
-use edera_sprout_config::entries::EntryDeclaration;
-use edera_sprout_parsing::unique_hash;
+use philia093_config::RootConfiguration;
+use philia093_config::actions::ActionDeclaration;
+use philia093_config::actions::chainload::ChainloadConfiguration;
+use philia093_config::entries::EntryDeclaration;
+use philia093_parsing::unique_hash;
 use uefi::CString16;
 use uefi::fs::{FileSystem, Path};
 use uefi::proto::device_path::DevicePath;

@@ -1,5 +1,5 @@
 [package]
-name = "edera-sprout-eficore"
+name = "philia093-eficore"
 description = "Sprout EFI Core"
 license.workspace = true
 version.workspace = true
@@ -10,9 +10,9 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 bitflags.workspace = true
-edera-sprout-bls.path = "../bls"
-edera-sprout-eficore-abi.path = "../eficore-abi"
-edera-sprout-zfs.path = "../zfs"
+philia093-bls.path = "../bls"
+philia093-eficore-abi.path = "../eficore-abi"
+philia093-zfs.path = "../zfs"
 log.workspace = true
 philia093.path = "../philia093"
 sha2.workspace = true

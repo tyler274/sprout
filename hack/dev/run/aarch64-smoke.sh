@@ -26,7 +26,7 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
 	cargo build --target "${TARGET}" ${CARGO_PROFILE_FLAG}
 fi
 
-EFI_BIN="target/${TARGET}/${PROFILE_DIR}/sprout.efi"
+EFI_BIN="target/${TARGET}/${PROFILE_DIR}/philia093.efi"
 if [ ! -f "${EFI_BIN}" ]; then
 	echo "ERROR: expected UEFI artifact not found: ${EFI_BIN}" >&2
 	exit 1

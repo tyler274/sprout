@@ -7,8 +7,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use anyhow::Result;
 use anyhow::bail;
-use edera_sprout_config::generators::GeneratorDeclaration;
-use edera_sprout_parsing::{build_variants, rule_matches};
+use philia093_config::generators::GeneratorDeclaration;
+use philia093_parsing::{build_variants, rule_matches};
 
 /// The BLS generator.
 pub mod bls;

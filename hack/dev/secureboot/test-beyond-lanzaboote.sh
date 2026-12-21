@@ -74,7 +74,7 @@ if [[ "${SKIP_BUILD}" != "1" ]]; then
 	(
 		cd "${ROOT_DIR}"
 		cargo build --target x86_64-unknown-uefi "${CARGO_PROFILE_ARGS[@]}" \
-			--bin sprout \
+			--bin philia093 \
 			--bin sprout-test-payload \
 			--bin sprout-test-driver \
 			--bin sprout-test-fail-uki
@@ -82,11 +82,11 @@ if [[ "${SKIP_BUILD}" != "1" ]]; then
 	)
 fi
 
-SPROUT_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout.efi"
+SPROUT_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/philia093.efi"
 PAYLOAD_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-payload.efi"
 DRIVER_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-driver.efi"
 FAIL_UKI_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-fail-uki.efi"
-TOOL_BIN="${ROOT_DIR}/crates/nixos-tool/target/${TARGET_SUBDIR}/sprout-nixos-tool"
+TOOL_BIN="${ROOT_DIR}/crates/nixos-tool/target/${TARGET_SUBDIR}/philia093-nixos-tool"
 
 for bin in "${SPROUT_EFI}" "${PAYLOAD_EFI}" "${DRIVER_EFI}" "${FAIL_UKI_EFI}" "${TOOL_BIN}"; do
 	if [[ ! -f "${bin}" ]]; then

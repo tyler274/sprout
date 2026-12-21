@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: harden runner
-      uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
       with:
         egress-policy: audit
 
@@ -36,7 +36,7 @@ jobs:
 
     - name: cargo test host-compatible crates
       run: |
-        cargo test -p edera-sprout-bls -p edera-sprout-build -p edera-sprout-parsing -p edera-sprout-config -p edera-sprout-zfs
+        cargo test -p philia093-bls -p philia093-build -p philia093-parsing -p philia093-config -p philia093-zfs
         cargo fmt --manifest-path crates/nixos-tool/Cargo.toml -- --check
         cargo clippy --manifest-path crates/nixos-tool/Cargo.toml --all-targets -- -D warnings
         cargo test --manifest-path crates/nixos-tool/Cargo.toml
@@ -47,7 +47,7 @@ jobs:
     timeout-minutes: 15
     steps:
     - name: harden runner
-      uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
       with:
         egress-policy: audit
 
@@ -67,9 +67,9 @@ jobs:
     - name: run miri (-Zmiri-tree-borrows) on pure-safe workspace crates
       env:
         MIRIFLAGS: "-Zmiri-tree-borrows"
-      run: cargo +nightly miri test -p edera-sprout-bls -p edera-sprout-build -p edera-sprout-parsing -p edera-sprout-config
+      run: cargo +nightly miri test -p philia093-bls -p philia093-build -p philia093-parsing -p philia093-config
 
-    - name: run miri (-Zmiri-tree-borrows) on sprout-nixos-tool
+    - name: run miri (-Zmiri-tree-borrows) on philia093-nixos-tool
       env:
         MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-disable-isolation"
       run: cargo +nightly miri test --manifest-path crates/nixos-tool/Cargo.toml
@@ -79,7 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: harden runner
-      uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
       with:
         egress-policy: audit
 
@@ -108,12 +108,12 @@ jobs:
       run: |
         cargo version
         cargo build --target x86_64-unknown-uefi \
-          --bin sprout \
+          --bin philia093 \
           --bin sprout-test-payload \
           --bin sprout-test-driver \
           --bin sprout-test-fail-uki \
           --bin sprout-test-shim
-        cargo build --target x86_64-unknown-linux-gnu -p edera-sprout-zfs --example make_zfs_image
+        cargo build --target x86_64-unknown-linux-gnu -p philia093-zfs --example make_zfs_image
         cargo build --manifest-path crates/nixos-tool/Cargo.toml
 
     - name: run headless secure boot, tpm2, and zfs boot harnesses
@@ -134,7 +134,7 @@ jobs:
     timeout-minutes: 15
     steps:
     - name: harden runner
-      uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
       with:
         egress-policy: audit
 
@@ -148,11 +148,11 @@ jobs:
         cargo install --locked kani-verifier
         cargo kani setup
 
-    - name: verify edera-sprout-bls proofs
-      run: cargo kani -p edera-sprout-bls
+    - name: verify philia093-bls proofs
+      run: cargo kani -p philia093-bls
 
-    - name: verify edera-sprout-build proofs
-      run: cargo kani -p edera-sprout-build
+    - name: verify philia093-build proofs
+      run: cargo kani -p philia093-build
 
-    - name: verify sprout-nixos-tool proofs
+    - name: verify philia093-nixos-tool proofs
       run: cargo kani --manifest-path crates/nixos-tool/Cargo.toml

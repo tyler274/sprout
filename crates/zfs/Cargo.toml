@@ -2,7 +2,7 @@
 # so that the contents can be unit-testable on non-UEFI target hosts.
 # Do not add uefi or uefi-raw as dependencies.
 [package]
-name = "edera-sprout-zfs"
+name = "philia093-zfs"
 description = "Sprout read-only OpenZFS support backed by moss-zfs (UEFI-free)"
 license.workspace = true
 version.workspace = true
@@ -18,5 +18,5 @@ moss-zfs.workspace = true
 workspace = true
 
 [lib]
-name = "edera_sprout_zfs"
+name = "philia093_zfs"
 path = "src/lib.rs"

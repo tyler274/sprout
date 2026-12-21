@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Headless OVMF (enforcing Secure Boot) + swtpm Stage 0 verification for Sprout/PhiLia093:
-#   1. stage0-graphical-logo: boots sprout.efi with menu-style = "graphical" and enable-logo = true,
+#   1. stage0-graphical-logo: boots philia093.efi with menu-style = "graphical" and enable-logo = true,
 #      captures QMP screendump PPM, and verifies non-blank framebuffer rendering with the Love Elf
 #      pink/magenta logo accent pixels present in the upper logo region.
-#   2. philia-handoff-table-and-acpi: boots sprout.efi with dma-lock-policy = "best-effort" into
+#   2. philia-handoff-table-and-acpi: boots philia093.efi with dma-lock-policy = "best-effort" into
 #      sprout-test-payload.efi and verifies the live ACPI RSDP probe, installed 64-byte PhiLia093
 #      EFI Configuration Table (GUID a393b963-0957-4bc2-a214-a0fd4489ebad), CRC-32 match, honest
 #      dma_locked=0, and Secure Boot UserEnforcing posture.
-#   3. esp-coexistence-install-verify: runs sprout-nixos-tool install + verify against a temp ESP
+#   3. esp-coexistence-install-verify: runs philia093-nixos-tool install + verify against a temp ESP
 #      containing a foreign \EFI\systemd\systemd-bootx64.efi and verifies byte-for-byte retention.
 #
 # Uses ephemeral PK/KEK/db keys and a temporary directory; never touches /var/lib/sbctl.
@@ -74,19 +74,19 @@ if [[ "${SKIP_BUILD}" != "1" ]]; then
 	(
 		cd "${ROOT_DIR}"
 		cargo build --target x86_64-unknown-uefi "${CARGO_PROFILE_ARGS[@]}" \
-			--bin sprout \
+			--bin philia093 \
 			--bin sprout-test-payload \
 			--bin sprout-test-shim
 		cargo build --manifest-path "${ROOT_DIR}/crates/nixos-tool/Cargo.toml" \
 			--target x86_64-unknown-linux-gnu "${CARGO_PROFILE_ARGS[@]}" \
-			--bin sprout-nixos-tool
+			--bin philia093-nixos-tool
 	)
 fi
 
-SPROUT_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout.efi"
+SPROUT_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/philia093.efi"
 PAYLOAD_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-payload.efi"
 SHIM_EFI="${ROOT_DIR}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-shim.efi"
-NIXOS_TOOL="${ROOT_DIR}/crates/nixos-tool/target/x86_64-unknown-linux-gnu/${TARGET_SUBDIR}/sprout-nixos-tool"
+NIXOS_TOOL="${ROOT_DIR}/crates/nixos-tool/target/x86_64-unknown-linux-gnu/${TARGET_SUBDIR}/philia093-nixos-tool"
 
 for bin in "${SPROUT_EFI}" "${PAYLOAD_EFI}" "${SHIM_EFI}" "${NIXOS_TOOL}"; do
 	[[ -f "${bin}" ]] || die "required binary missing: ${bin}"

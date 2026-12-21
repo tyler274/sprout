@@ -101,14 +101,14 @@ if [ "${SKIP_SPROUT_BUILD}" != "1" ]; then
 	echo "[sprout build] ${TARGET_ARCH} ${RUST_PROFILE}"
 
 	if [ "${SPROUT_BUILD_LOCAL}" = "1" ]; then
-		cargo build --target "${RUST_TARGET}" --profile "${RUST_PROFILE}" --bin sprout
-		cp "target/${RUST_TARGET}/${RUST_TARGET_SUBDIR}/sprout.efi" "${FINAL_DIR}/sprout.efi"
+		cargo build --target "${RUST_TARGET}" --profile "${RUST_PROFILE}" --bin philia093
+		cp "target/${RUST_TARGET}/${RUST_TARGET_SUBDIR}/philia093.efi" "${FINAL_DIR}/philia093.efi"
 	else
 		docker build --platform="${DOCKER_TARGET}" -t "${DOCKER_PREFIX}/sprout-${TARGET_ARCH}:${DOCKER_TAG}" \
 			--build-arg="RUST_PROFILE=${RUST_PROFILE}" \
 			--build-arg="RUST_TARGET_SUBDIR=${RUST_TARGET_SUBDIR}" \
 			-f Dockerfile .
-		copy_from_image "${DOCKER_PREFIX}/sprout-${TARGET_ARCH}" "sprout.efi" "${FINAL_DIR}/sprout.efi"
+		copy_from_image "${DOCKER_PREFIX}/sprout-${TARGET_ARCH}" "philia093.efi" "${FINAL_DIR}/philia093.efi"
 	fi
 
 	cp "hack/dev/configs/${SPROUT_CONFIG_NAME}.sprout.toml" "${FINAL_DIR}/sprout.toml"

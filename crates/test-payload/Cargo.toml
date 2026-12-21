@@ -1,5 +1,5 @@
 [package]
-name = "edera-sprout-test-payload"
+name = "philia093-test-payload"
 description = "Minimal UKI-structured UEFI payload for Sprout Secure Boot and TPM2 verification"
 publish = false
 license.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 edition.workspace = true
 
 [dependencies]
-edera-sprout-eficore.path = "../eficore"
+philia093-eficore.path = "../eficore"
 hex.workspace = true
 log.workspace = true
 uefi.workspace = true

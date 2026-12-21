@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# End-to-end headless QEMU + OVMF (Secure Boot) + swtpm verification of `sprout-nixos-tool`.
+# End-to-end headless QEMU + OVMF (Secure Boot) + swtpm verification of `philia093-nixos-tool`.
 #
 # Exercises the full declarative NixOS boot installation pipeline without touching /var/lib/sbctl:
 #   1. Generates ephemeral PK/KEK/db keys in a temporary workspace.
-#   2. Runs `sprout-nixos-tool install` with a 3-generation NixOS manifest, configuration_limit=2,
+#   2. Runs `philia093-nixos-tool install` with a 3-generation NixOS manifest, configuration_limit=2,
 #      a currently-booted generation (gen 2), a foreign ESP file, and a dual-kernel extra profile.
-#   3. Verifies safe GC (gen 1 pruned, gen 2 + gen 3 + foreign file preserved), `sprout-nixos-tool
+#   3. Verifies safe GC (gen 1 pruned, gen 2 + gen 3 + foreign file preserved), `philia093-nixos-tool
 #      verify`, and idempotent second run (`SkippedUpToDate`).
 #   4. Packs the tool-generated ESP into a FAT32 GPT disk image, enrolls the ephemeral keys into
 #      an ephemeral OVMF_VARS copy, and boots it in QEMU (q35,smm=on, TCG) + swtpm under enforcing
@@ -22,9 +22,9 @@ RUST_PROFILE="${1:-${RUST_PROFILE:-debug}}"
 TARGET_SUBDIR="${RUST_PROFILE}"
 [ "${RUST_PROFILE}" = "dev" ] && TARGET_SUBDIR="debug"
 
-SPROUT_EFI="${REPO_ROOT}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout.efi"
+SPROUT_EFI="${REPO_ROOT}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/philia093.efi"
 PAYLOAD_EFI="${REPO_ROOT}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-payload.efi"
-NIXOS_TOOL_BIN="${NIXOS_TOOL_BIN:-${REPO_ROOT}/crates/nixos-tool/target/debug/sprout-nixos-tool}"
+NIXOS_TOOL_BIN="${NIXOS_TOOL_BIN:-${REPO_ROOT}/crates/nixos-tool/target/debug/philia093-nixos-tool}"
 
 QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
 SWTPM_BIN="${SWTPM_BIN:-swtpm}"
@@ -70,7 +70,7 @@ detect_ovmf() {
 }
 
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
-	cargo build --target x86_64-unknown-uefi --bin sprout --bin sprout-test-payload
+	cargo build --target x86_64-unknown-uefi --bin philia093 --bin sprout-test-payload
 	cargo build --manifest-path crates/nixos-tool/Cargo.toml
 fi
 
@@ -108,7 +108,7 @@ esac
 
 SMM_ARGS=(-M q35,smm=on -global driver=cfi.pflash01,property=secure,value=on -global ICH9-LPC.disable_s3=1)
 
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sprout-nixos-tool-e2e.XXXXXX")"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/philia093-nixos-tool-e2e.XXXXXX")"
 SWTPM_PID=""
 QEMU_PID=""
 
@@ -164,7 +164,7 @@ PK_PEM="${PKI_DIR}/keys/PK/PK.pem"
 KEK_PEM="${PKI_DIR}/keys/KEK/KEK.pem"
 DB_PEM="${PKI_DIR}/keys/db/db.pem"
 
-# 2. Populate ESP using sprout-nixos-tool (with pre-existing stale gen 1 + foreign file).
+# 2. Populate ESP using philia093-nixos-tool (with pre-existing stale gen 1 + foreign file).
 ESP_DIR="${WORK_DIR}/esp"
 mkdir -p "${ESP_DIR}/EFI/Linux" "${ESP_DIR}/EFI/sprout"
 echo "foreign-untracked-file" >"${ESP_DIR}/EFI/Linux/foreign.efi"
@@ -270,7 +270,7 @@ echo "[install 2] installing gen 3 (limit=2, booted=2 -> gen 1 pruned, foreign.e
 [ -f "${ESP_DIR}/EFI/sprout/profiles/sprout-profile-moss.efi" ] || die "moss extra profile must be installed"
 [ -f "${ESP_DIR}/EFI/Linux/foreign.efi" ] || die "foreign ESP file must never be deleted"
 
-echo "[verify] running sprout-nixos-tool verify"
+echo "[verify] running philia093-nixos-tool verify"
 "${NIXOS_TOOL_BIN}" verify --esp "${ESP_DIR}" --pki "${PKI_DIR}"
 
 echo "[idempotency] verifying second install skips re-signing"
@@ -329,7 +329,7 @@ for _ in $(seq 1 50); do
 done
 [ -S "${TPM_SOCK}" ] || die "swtpm socket did not appear"
 
-echo "[boot] booting sprout-nixos-tool ESP under OVMF enforcing Secure Boot + swtpm"
+echo "[boot] booting philia093-nixos-tool ESP under OVMF enforcing Secure Boot + swtpm"
 "${QEMU_BIN}" \
 	"${SMM_ARGS[@]}" \
 	"${QEMU_ACCEL_ARGS[@]}" \
@@ -388,4 +388,4 @@ assert_grep "TPM2_PRESENT=1" "virtual TPM2 detected"
 assert_grep "TCG2_EVENT pcr=5 alg=sha256 digest=${EXPECTED_TOML_SHA256} desc=sprout: configuration file" "generated sprout.toml measured into PCR 5"
 assert_grep "TCG2_EVENT pcr=5 alg=sha256 digest=${EXPECTED_LOADER_CONF_SHA256} desc=sprout: loader\.conf" "generated loader.conf measured into PCR 5"
 
-echo "PASS: sprout-nixos-tool E2E (install + safe GC + verify + idempotency + OVMF Secure Boot + swtpm PCR 5)"
+echo "PASS: philia093-nixos-tool E2E (install + safe GC + verify + idempotency + OVMF Secure Boot + swtpm PCR 5)"

@@ -6,7 +6,7 @@
 # virt-fw-vars, and runs five end-to-end tests:
 #   1. Positive direct custom-key (non-Shim) signed boot + live TPM2 PCR & TCG2 event-log checks
 #   2. Positive BLS Type #2 UKI autodiscovery under enforcing Secure Boot
-#   3. Negative tamper-rejection: unsigned sprout.efi refused by OVMF
+#   3. Negative tamper-rejection: unsigned philia093.efi refused by OVMF
 #   4. Negative tamper-rejection: unsigned target binary refused when chainloaded by signed Sprout
 #   5. Negative tamper-rejection: mutated signed UKI (1-byte flip in .cmdline) refused by OVMF
 #
@@ -29,7 +29,7 @@ RUST_PROFILE="${1:-${RUST_PROFILE:-debug}}"
 TARGET_SUBDIR="${RUST_PROFILE}"
 [ "${RUST_PROFILE}" = "dev" ] && TARGET_SUBDIR="debug"
 
-SPROUT_EFI="${REPO_ROOT}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout.efi"
+SPROUT_EFI="${REPO_ROOT}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/philia093.efi"
 PAYLOAD_EFI="${REPO_ROOT}/target/x86_64-unknown-uefi/${TARGET_SUBDIR}/sprout-test-payload.efi"
 
 QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
@@ -80,9 +80,9 @@ detect_ovmf() {
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
 	echo "[build] building sprout and sprout-test-payload (${RUST_PROFILE})"
 	if [ "${RUST_PROFILE}" = "debug" ] || [ "${RUST_PROFILE}" = "dev" ]; then
-		cargo build --target x86_64-unknown-uefi --bin sprout --bin sprout-test-payload
+		cargo build --target x86_64-unknown-uefi --bin philia093 --bin sprout-test-payload
 	else
-		cargo build --target x86_64-unknown-uefi --profile "${RUST_PROFILE}" --bin sprout --bin sprout-test-payload
+		cargo build --target x86_64-unknown-uefi --profile "${RUST_PROFILE}" --bin philia093 --bin sprout-test-payload
 	fi
 fi
 
@@ -213,7 +213,7 @@ sign_artifacts() {
 	PAYLOAD_SIGNED="${WORK_DIR}/sprout-test-payload.signed.efi"
 	PAYLOAD_MUTATED="${WORK_DIR}/sprout-test-payload.mutated.efi"
 
-	echo "[sign] signing sprout.efi and sprout-test-payload.efi with ephemeral db key"
+	echo "[sign] signing philia093.efi and sprout-test-payload.efi with ephemeral db key"
 	"${SBSIGN_BIN}" --key "${DB_KEY}" --cert "${DB_PEM}" --output "${SPROUT_SIGNED}" "${SPROUT_EFI}" >/dev/null 2>&1
 	"${SBSIGN_BIN}" --key "${DB_KEY}" --cert "${DB_PEM}" --output "${PAYLOAD_SIGNED}" "${PAYLOAD_EFI}" >/dev/null 2>&1
 
@@ -475,18 +475,18 @@ assert_grep "BLI_ENTRY_SELECTED=test-uki\.efi" "${SERIAL_LOG}" "BLS Type #2 UKI 
 echo "  PASS: Case 2 (BLS Type #2 UKI autodiscovery under Secure Boot)"
 
 # ---------------------------------------------------------------------------
-# Case 3: Negative tamper-rejection — unsigned sprout.efi refused by OVMF
+# Case 3: Negative tamper-rejection — unsigned philia093.efi refused by OVMF
 # ---------------------------------------------------------------------------
-echo "[case 3] negative: unsigned sprout.efi must be refused by OVMF"
+echo "[case 3] negative: unsigned philia093.efi must be refused by OVMF"
 build_esp_image "${WORK_DIR}/case3.img" "${SPROUT_EFI}" "${PAYLOAD_SIGNED}" "${CASE1_TOML}"
 NEG_TIMEOUT=20
 [ "${DEFAULT_TIMEOUT}" -gt 30 ] && NEG_TIMEOUT=45
 run_vm_case "negative-unsigned-sprout" "${WORK_DIR}/case3.img" "Access Denied|Security Violation|failed to load Boot" "${NEG_TIMEOUT}"
 
-assert_grep "Access Denied|Security Violation|failed to load Boot" "${SERIAL_LOG}" "OVMF must boot and explicitly reject unsigned sprout.efi"
-assert_not_grep "security posture:" "${SERIAL_LOG}" "unsigned sprout.efi must never execute"
-assert_not_grep "SPROUT_TEST_PAYLOAD_START" "${SERIAL_LOG}" "payload must not execute when sprout.efi is unsigned"
-echo "  PASS: Case 3 (unsigned sprout.efi refused by OVMF)"
+assert_grep "Access Denied|Security Violation|failed to load Boot" "${SERIAL_LOG}" "OVMF must boot and explicitly reject unsigned philia093.efi"
+assert_not_grep "security posture:" "${SERIAL_LOG}" "unsigned philia093.efi must never execute"
+assert_not_grep "SPROUT_TEST_PAYLOAD_START" "${SERIAL_LOG}" "payload must not execute when philia093.efi is unsigned"
+echo "  PASS: Case 3 (unsigned philia093.efi refused by OVMF)"
 
 # ---------------------------------------------------------------------------
 # Case 4: Negative tamper-rejection — unsigned target chainloaded by signed Sprout

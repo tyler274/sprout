@@ -4,7 +4,7 @@ use alloc::rc::Rc;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 use anyhow::Result;
-use edera_sprout_config::generators::list::ListConfiguration;
+use philia093_config::generators::list::ListConfiguration;
 
 /// Generates a set of entries using the specified `list` configuration in the `context`.
 pub fn generate(

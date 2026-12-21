@@ -1,5 +1,5 @@
 [package]
-name = "edera-sprout-boot"
+name = "philia093-boot"
 description = "Sprout: Modern UEFI Bootloader"
 license.workspace = true
 version.workspace = true
@@ -9,10 +9,10 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-edera-sprout-config.path = "../config"
-edera-sprout-eficore.path = "../eficore"
-edera-sprout-bls.path = "../bls"
-edera-sprout-parsing.path = "../parsing"
+philia093-config.path = "../config"
+philia093-eficore.path = "../eficore"
+philia093-bls.path = "../bls"
+philia093-parsing.path = "../parsing"
 philia093.path = "../philia093"
 jaarg.workspace = true
 serde_ignored.workspace = true
@@ -22,14 +22,14 @@ uefi.workspace = true
 uefi-raw.workspace = true
 
 [build-dependencies]
-edera-sprout-build.path = "../build"
+philia093-build.path = "../build"
 
 [lib]
-name = "edera_sprout_boot"
+name = "philia093_boot"
 path = "src/lib.rs"
 test = false
 
 [[bin]]
-name = "sprout"
+name = "philia093"
 path = "src/main.rs"
 test = false

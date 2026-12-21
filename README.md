@@ -2,7 +2,9 @@
 
 <img src="assets/logo-elysia-love-elf-large.png" alt="Sprout — Hi♪ Love Elf♥ emblem" width="260" />
 
-# Sprout
+# PhiLia093
+
+> **Note:** PhiLia093 is a fork of [Edera Sprout](https://github.com/edera-dev/sprout), preserving Edera's Apache-2.0 license and copyright notice (see [NOTICE](NOTICE) and [LICENSE](LICENSE)).
 
 **Hi♪ Love Elf♥ Fork — Programmable UEFI Secure Bootloader**
 
@@ -124,7 +126,7 @@ We recommend running Sprout without Secure Boot for development, and with Secure
 
 ## Usage
 
-Sprout is provided as a single EFI binary called `sprout.efi`.
+Sprout is provided as a single EFI binary called `philia093.efi`.
 It can be chainloaded from GRUB or other UEFI bootloaders or booted into directly.
 Sprout reads its configuration from `\sprout.toml` in the root of the EFI partition it was loaded from.
 

@@ -2,7 +2,7 @@ use crate::context::SproutContext;
 use alloc::rc::Rc;
 use alloc::string::String;
 use anyhow::{Result, bail};
-use edera_sprout_config::extractors::ExtractorDeclaration;
+use philia093_config::extractors::ExtractorDeclaration;
 
 /// The filesystem device match extractor.
 pub mod filesystem_device_match;

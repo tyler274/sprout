@@ -79,105 +79,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "edera-sprout-bls"
-version = "0.0.31"
-dependencies = [
- "anyhow",
-]
-
-[[package]]
-name = "edera-sprout-boot"
-version = "0.0.31"
-dependencies = [
- "anyhow",
- "edera-sprout-bls",
- "edera-sprout-build",
- "edera-sprout-config",
- "edera-sprout-eficore",
- "edera-sprout-parsing",
- "jaarg",
- "log",
- "philia093",
- "serde_ignored",
- "toml",
- "uefi",
- "uefi-raw",
-]
-
-[[package]]
-name = "edera-sprout-build"
-version = "0.0.31"
-dependencies = [
- "philia093",
- "png",
-]
-
-[[package]]
-name = "edera-sprout-config"
-version = "0.0.31"
-dependencies = [
- "philia093",
- "serde",
-]
-
-[[package]]
-name = "edera-sprout-eficore"
-version = "0.0.31"
-dependencies = [
- "anyhow",
- "bitflags",
- "edera-sprout-bls",
- "edera-sprout-eficore-abi",
- "edera-sprout-zfs",
- "log",
- "philia093",
- "sha2",
- "spin",
- "uefi",
- "uefi-raw",
-]
-
-[[package]]
-name = "edera-sprout-eficore-abi"
-version = "0.0.31"
-dependencies = [
- "anyhow",
- "elymalloc-core",
- "log",
- "philia093",
- "spin",
- "uefi",
- "uefi-raw",
-]
-
-[[package]]
-name = "edera-sprout-parsing"
-version = "0.0.31"
-dependencies = [
- "hex",
- "sha2",
-]
-
-[[package]]
-name = "edera-sprout-test-payload"
-version = "0.0.31"
-dependencies = [
- "edera-sprout-eficore",
- "hex",
- "log",
- "uefi",
- "uefi-raw",
-]
-
-[[package]]
-name = "edera-sprout-zfs"
-version = "0.0.31"
-dependencies = [
- "anyhow",
- "moss-zfs",
-]
-
-[[package]]
 name = "elymalloc-core"
 version = "3.7.2"
 source = "git+https://github.com/tyler274/ElyMalloc.git?branch=main3#7e82334c449d3df538bc708e0b7344c332ad55fa"
@@ -276,6 +177,105 @@ source = "git+https://github.com/tyler274/moss-kernel.git?branch=master#07726872
 [[package]]
 name = "philia093"
 version = "0.1.0-alpha.2"
+
+[[package]]
+name = "philia093-bls"
+version = "0.0.31"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
+name = "philia093-boot"
+version = "0.0.31"
+dependencies = [
+ "anyhow",
+ "jaarg",
+ "log",
+ "philia093",
+ "philia093-bls",
+ "philia093-build",
+ "philia093-config",
+ "philia093-eficore",
+ "philia093-parsing",
+ "serde_ignored",
+ "toml",
+ "uefi",
+ "uefi-raw",
+]
+
+[[package]]
+name = "philia093-build"
+version = "0.0.31"
+dependencies = [
+ "philia093",
+ "png",
+]
+
+[[package]]
+name = "philia093-config"
+version = "0.0.31"
+dependencies = [
+ "philia093",
+ "serde",
+]
+
+[[package]]
+name = "philia093-eficore"
+version = "0.0.31"
+dependencies = [
+ "anyhow",
+ "bitflags",
+ "log",
+ "philia093",
+ "philia093-bls",
+ "philia093-eficore-abi",
+ "philia093-zfs",
+ "sha2",
+ "spin",
+ "uefi",
+ "uefi-raw",
+]
+
+[[package]]
+name = "philia093-eficore-abi"
+version = "0.0.31"
+dependencies = [
+ "anyhow",
+ "elymalloc-core",
+ "log",
+ "philia093",
+ "spin",
+ "uefi",
+ "uefi-raw",
+]
+
+[[package]]
+name = "philia093-parsing"
+version = "0.0.31"
+dependencies = [
+ "hex",
+ "sha2",
+]
+
+[[package]]
+name = "philia093-test-payload"
+version = "0.0.31"
+dependencies = [
+ "hex",
+ "log",
+ "philia093-eficore",
+ "uefi",
+ "uefi-raw",
+]
+
+[[package]]
+name = "philia093-zfs"
+version = "0.0.31"
+dependencies = [
+ "anyhow",
+ "moss-zfs",
+]
 
 [[package]]
 name = "png"

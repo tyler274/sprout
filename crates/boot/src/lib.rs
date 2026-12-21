@@ -18,13 +18,6 @@ use alloc::{
 };
 use anyhow::{Context, Result, bail};
 use core::{ops::Deref, time::Duration};
-use edera_sprout_bls::{ConsoleMode, LoaderConf, LoaderTimeout, compare_versions};
-use edera_sprout_config::{
-    DEFAULT_MENU_TIMEOUT_SECONDS, RootConfiguration,
-    actions::{ActionDeclaration, chainload::ChainloadConfiguration},
-    entries::EntryDeclaration,
-    generators::{GeneratorDeclaration, bls::BlsConfiguration},
-};
 use eficore::{
     bootloader_interface::{BootloaderInterface, BootloaderInterfaceTimeout},
     partition::PartitionGuidForm,
@@ -34,6 +27,13 @@ use eficore::{
     shim::ShimSupport,
 };
 use log::{error, info, warn};
+use philia093_bls::{ConsoleMode, LoaderConf, LoaderTimeout, compare_versions};
+use philia093_config::{
+    DEFAULT_MENU_TIMEOUT_SECONDS, RootConfiguration,
+    actions::{ActionDeclaration, chainload::ChainloadConfiguration},
+    entries::EntryDeclaration,
+    generators::{GeneratorDeclaration, bls::BlsConfiguration},
+};
 use uefi::{proto::device_path::LoadedImageDevicePath, runtime::ResetType};
 use uefi_raw::Status;
 
@@ -211,9 +211,7 @@ fn configure_core_isolation(
     active_pcr_banks: u32,
     handoff: &mut philia093::BootHandoffContract,
 ) -> Result<()> {
-    use edera_sprout_bls::{
-        DmaLockPolicy, DmaLockState, DrtmPolicy, DrtmState, HardwareCapabilities,
-    };
+    use philia093_bls::{DmaLockPolicy, DmaLockState, DrtmPolicy, DrtmState, HardwareCapabilities};
 
     let map_dma = |policy: philia093::DmaPolicy| match policy {
         philia093::DmaPolicy::Disabled => DmaLockPolicy::Disabled,
@@ -252,8 +250,8 @@ fn configure_core_isolation(
         tpm2_present: active_pcr_banks != 0,
         tpm2_drtm_pcrs_available: false,
     };
-    let slb: Option<edera_sprout_bls::SlbMetadata> = None;
-    let plan = edera_sprout_bls::evaluate_security_plan(dma_policy, drtm_policy, caps, slb);
+    let slb: Option<philia093_bls::SlbMetadata> = None;
+    let plan = philia093_bls::evaluate_security_plan(dma_policy, drtm_policy, caps, slb);
     handoff.dma_locked = plan.dma_state == DmaLockState::Locked;
     handoff.drtm_active = matches!(plan.drtm_state, DrtmState::Ready { .. });
     if handoff.drtm_active
@@ -320,12 +318,12 @@ fn configure_driver_blocklist(
             }
         };
         let effective_floor =
-            edera_sprout_bls::effective_min_epoch(sec.driver_blocklist_min_epoch, nv_epoch);
+            philia093_bls::effective_min_epoch(sec.driver_blocklist_min_epoch, nv_epoch);
         let pe_bytes = eficore::path::read_file_contents(Some(loaded_image_path), path)
             .with_context(|| format!("unable to read driver blocklist '{}'", path))?;
         let epoch =
             eficore::loader::install_verified_pe_driver_blocklist(&pe_bytes, effective_floor)?;
-        let ratcheted = if let Some(next) = edera_sprout_bls::next_nv_epoch(nv_epoch, epoch) {
+        let ratcheted = if let Some(next) = philia093_bls::next_nv_epoch(nv_epoch, epoch) {
             match eficore::loader::persist_nv_blocklist_min_epoch(next) {
                 Ok(()) => Some(next),
                 Err(error) if sec.driver_blocklist_required => return Err(error),
@@ -511,7 +509,7 @@ fn run(sbat_bytes: &[u8], reboot_on_error: &mut bool) -> Result<()> {
         && let Some(sbat_policy) =
             ShimSupport::sbat_level().context("unable to read SbatLevel EFI variable")?
     {
-        edera_sprout_bls::verify_sbat_against_policy(sbat_bytes, &sbat_policy)
+        philia093_bls::verify_sbat_against_policy(sbat_bytes, &sbat_policy)
             .context("sprout binary failed SBAT revocation check")?;
     }
 
@@ -981,7 +979,7 @@ fn run(sbat_bytes: &[u8], reboot_on_error: &mut bool) -> Result<()> {
 
     // Entries that have no boot counter tries left are never picked automatically.
     // If no entries are the default, pick the first usable entry as the default entry.
-    let default_flags = edera_sprout_bls::resolve_default_flags(
+    let default_flags = philia093_bls::resolve_default_flags(
         &entries
             .iter()
             .map(|entry| {
@@ -1133,7 +1131,7 @@ fn run(sbat_bytes: &[u8], reboot_on_error: &mut bool) -> Result<()> {
                         entry_context = context.freeze();
                     }
                     // Tell the system where the counter is, so it can mark the boot as good.
-                    let path = edera_sprout_bls::boot_path(&path.to_string());
+                    let path = philia093_bls::boot_path(&path.to_string());
                     advisory(
                         BootloaderInterface::set_boot_count_path(&path)
                             .context("unable to set boot count path in bootloader interface"),

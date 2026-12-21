@@ -2,7 +2,7 @@
 
 This guide is a work in progress.
 
-## Development Setup
+## Development (PhiLia093) Setup
 
 You can use any Rust development environment to develop Sprout.
 Rustup is recommended as the Rust toolchain manager to manage Rust versions and targets.
@@ -19,12 +19,12 @@ On Nix, `nix develop` provides QEMU for both architectures, `swtpm` and the sign
 
 Sprout is split into multiple crates:
 
-- `edera-sprout-boot` at `crates/boot`: Bootloader entrypoint for Sprout.
-- `edera-sprout-bls` at `crates/bls`: Parsing and sorting of Boot Loader Specification entries.
-- `edera-sprout-build` at `crates/build`: Build logic for Sprout.
-- `edera-sprout-config` at `crates/config`: Serialization structures for the Sprout configuration file.
-- `edera-sprout-eficore` at `crates/eficore`: Core library for Sprout EFI code.
-- `edera-sprout-parsing` at `crates/parsing`: Value stamping and other parsing helpers for Sprout.
+- `philia093-boot` at `crates/boot`: Bootloader entrypoint for Sprout.
+- `philia093-bls` at `crates/bls`: Parsing and sorting of Boot Loader Specification entries.
+- `philia093-build` at `crates/build`: Build logic for Sprout.
+- `philia093-config` at `crates/config`: Serialization structures for the Sprout configuration file.
+- `philia093-eficore` at `crates/eficore`: Core library for Sprout EFI code.
+- `philia093-parsing` at `crates/parsing`: Value stamping and other parsing helpers for Sprout.
 
 It is intended that overtime Sprout will be split into even more crates.
 
@@ -85,7 +85,7 @@ Fast, headless QEMU + OVMF (Secure Boot) + `swtpm` (virtual TPM 2.0) verificatio
 generates ephemeral PK/KEK/db keys in a temporary workspace via `sbctl` (falling back to `openssl`
 when `sbctl` is absent), enrolls them into an ephemeral `OVMF_VARS` copy using `virt-fw-vars`, and
 runs positive direct custom-key signed-boot + TPM2 PCR/event-log assertions alongside negative
-tamper-rejection tests (unsigned `sprout.efi`, unsigned target binary, and mutated signed UKI).
+tamper-rejection tests (unsigned `philia093.efi`, unsigned target binary, and mutated signed UKI).
 
 See [docs/security/secure-boot-tpm-audit.md](docs/security/secure-boot-tpm-audit.md) for the
 Secure Boot, SBAT, and TPM2 PCR measurement architecture and audit notes.
@@ -112,21 +112,21 @@ compatibility guide.
 Bounded Kani model-checking proofs (with matching host `#[cfg(test)]` twins) verify Sprout's
 highest-consequence pure invariants:
 
-- `edera-sprout-bls` (`crates/bls/src/verify.rs`): `+tries-done` boot-counter parsing/render
+- `philia093-bls` (`crates/bls/src/verify.rs`): `+tries-done` boot-counter parsing/render
   round-trip, monotone decrement and bounded auto-reboot termination, `resolve_default_flags`
   never selecting an exhausted entry while a usable entry exists, and `compare_versions`
   total-order axioms (reflexivity, antisymmetry, transitivity) and panic-freedom.
-- `edera-sprout-build` (`crates/build/src/lib.rs`): `.sbat` 512-byte alignment, zero-fill padding,
+- `philia093-build` (`crates/build/src/lib.rs`): `.sbat` 512-byte alignment, zero-fill padding,
   required `sbat,1,` header validation, and trailing newline enforcement.
-- `edera-sprout-nixos-tool` (`crates/nixos-tool/src/esp.rs`): ESP relative path traversal/absolute
+- `philia093-nixos-tool` (`crates/nixos-tool/src/esp.rs`): ESP relative path traversal/absolute
   rejection, boot-counter stem parsing, `configurationLimit` preservation of current and booted
   generations, and GC planning never deleting active, foreign, or unsafe paths.
 
 Run Kani proofs locally (also executed as Tier 2 CI in `.github/workflows/ci-secureboot.yml`):
 
 ```bash
-cargo kani -p edera-sprout-bls
-cargo kani -p edera-sprout-build
+cargo kani -p philia093-bls
+cargo kani -p philia093-build
 cargo kani --manifest-path crates/nixos-tool/Cargo.toml
 ```
 

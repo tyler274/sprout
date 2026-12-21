@@ -8,11 +8,6 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use anyhow::{Context, Result, bail};
-use edera_sprout_bls::{
-    MAX_SECTION_SIZE, combine_kernel_cmdlines, is_addon_file_name, uki_addon_dir_name,
-};
-use edera_sprout_config::actions::chainload::ChainloadConfiguration;
-use edera_sprout_parsing::{append_initrd, combine_options, empty_is_none};
 use eficore::bootloader_interface::BootloaderInterface;
 use eficore::devicetree::DeviceTree;
 use eficore::guard::DropGuard;
@@ -24,6 +19,11 @@ use eficore::path::ResolvedPath;
 use eficore::platform::tpm::PlatformTpm;
 use eficore::secure::SecureBoot;
 use log::{info, warn};
+use philia093_bls::{
+    MAX_SECTION_SIZE, combine_kernel_cmdlines, is_addon_file_name, uki_addon_dir_name,
+};
+use philia093_config::actions::chainload::ChainloadConfiguration;
+use philia093_parsing::{append_initrd, combine_options, empty_is_none};
 use uefi::proto::media::file::{File, FileAttribute, FileInfo, FileMode, FileType};
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::{CString16, Handle, Status};

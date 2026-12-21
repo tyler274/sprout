@@ -2,7 +2,7 @@
 # so that the contents can be unit-testable on non-UEFI target hosts.
 # Do not add uefi or uefi-raw as dependencies.
 [package]
-name = "edera-sprout-parsing"
+name = "philia093-parsing"
 description = "Sprout Parsing Utilities (UEFI-free)"
 license.workspace = true
 version.workspace = true
@@ -15,5 +15,5 @@ hex.workspace = true
 sha2.workspace = true
 
 [lib]
-name = "edera_sprout_parsing"
+name = "philia093_parsing"
 path = "src/lib.rs"

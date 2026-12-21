@@ -1,13 +1,13 @@
-use crate::options::SproutOptions;
+use crate::options::{DEFAULT_CONFIG_PATH, FALLBACK_CONFIG_PATHS, SproutOptions};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use anyhow::{Context, Result, bail};
 use core::fmt::Display;
 use core::ops::Deref;
-use edera_sprout_config::{RootConfiguration, latest_version};
 use eficore::platform::tpm::PlatformTpm;
 use log::{info, warn};
+use philia093_config::{RootConfiguration, latest_version};
 use serde_ignored::Path;
 use toml::Value;
 use uefi::proto::device_path::LoadedImageDevicePath;
@@ -23,17 +23,37 @@ fn load_raw_config(options: &SproutOptions) -> Result<Vec<u8>> {
 
     info!("configuration file: {}", options.config);
 
-    // Read the contents of the sprout config file.
-    let content = eficore::path::read_file_contents(Some(&path), &options.config)
-        .context("unable to read sprout config file")?;
+    // Read the PhiLia093 config file; when using the default path, fall back
+    // to legacy locations so existing Sprout ESPs continue to boot unchanged.
+    let content = match eficore::path::read_file_contents(Some(&path), &options.config) {
+        Ok(data) => data,
+        Err(primary_err) if options.config == DEFAULT_CONFIG_PATH => {
+            let mut found = None;
+            for fallback in FALLBACK_CONFIG_PATHS {
+                if let Ok(data) = eficore::path::read_file_contents(Some(&path), fallback) {
+                    warn!(
+                        "config {} not found; loaded legacy fallback {fallback}",
+                        options.config
+                    );
+                    found = Some(data);
+                    break;
+                }
+            }
+            match found {
+                Some(data) => data,
+                None => return Err(primary_err).context("unable to read philia093 config file"),
+            }
+        }
+        Err(err) => return Err(err).context("unable to read philia093 config file"),
+    };
 
-    // Measure the sprout.toml into the TPM, if needed and possible.
+    // Measure the config file into the TPM, if needed and possible.
     PlatformTpm::log_event(
         PlatformTpm::PCR_BOOT_LOADER_CONFIG,
         &content,
-        "sprout: configuration file",
+        "philia093: configuration file",
     )
-    .context("unable to measure the sprout.toml file into the TPM")?;
+    .context("unable to measure the philia093 configuration file into the TPM")?;
 
     // Return the contents of the sprout config file.
     Ok(content)

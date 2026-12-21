@@ -1,5 +1,5 @@
 [package]
-name = "edera-sprout-build"
+name = "philia093-build"
 description = "Sprout Build Tools"
 license.workspace = true
 version.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 edition.workspace = true
 
 [lib]
-name = "edera_sprout_build"
+name = "philia093_build"
 path = "src/lib.rs"
 
 [dependencies]

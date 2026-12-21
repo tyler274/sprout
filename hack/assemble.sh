@@ -10,7 +10,7 @@ mkdir -p "${ASSEMBLE_DIR}"
 build_arch() {
   ARCHITECTURE="${1}"
   TARGET_ARCH="${ARCHITECTURE}" ./hack/build.sh
-  cp "target/final/${ARCHITECTURE}/sprout.efi" "${ASSEMBLE_DIR}/sprout-${ARCHITECTURE}.efi"
+  cp "target/final/${ARCHITECTURE}/philia093.efi" "${ASSEMBLE_DIR}/philia093-${ARCHITECTURE}.efi"
 }
 
 build_arch x86_64

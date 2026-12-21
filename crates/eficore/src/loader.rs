@@ -5,8 +5,8 @@ use crate::shim::{ShimInput, ShimSupport, ShimVerificationOutput};
 use crate::variables::{VariableClass, VariableController};
 use alloc::format;
 use anyhow::{Context, Result, bail};
-use edera_sprout_bls::{DriverBlocklist, DriverMetadata};
 use log::warn;
+use philia093_bls::{DriverBlocklist, DriverMetadata};
 use sha2::{Digest, Sha256};
 use spin::Mutex;
 use uefi::{Handle, guid};
@@ -30,7 +30,7 @@ pub const DRIVER_BLOCKLIST_MIN_EPOCH_VAR: &str = "SproutDriverBlocklistMinEpoch"
 pub fn read_nv_blocklist_min_epoch() -> Result<Option<u32>> {
     match SPROUT_SECURITY_VARIABLES.get_bytes(DRIVER_BLOCKLIST_MIN_EPOCH_VAR)? {
         None => Ok(None),
-        Some(raw) => Ok(Some(edera_sprout_bls::decode_nv_epoch(&raw)?)),
+        Some(raw) => Ok(Some(philia093_bls::decode_nv_epoch(&raw)?)),
     }
 }
 
@@ -40,7 +40,7 @@ pub fn persist_nv_blocklist_min_epoch(epoch: u32) -> Result<()> {
     if epoch == 0 {
         bail!("refusing to persist zero driver blocklist NV epoch");
     }
-    let encoded = edera_sprout_bls::encode_nv_epoch(epoch);
+    let encoded = philia093_bls::encode_nv_epoch(epoch);
     SPROUT_SECURITY_VARIABLES.set(
         DRIVER_BLOCKLIST_MIN_EPOCH_VAR,
         &encoded,
@@ -93,7 +93,7 @@ pub fn install_verified_pe_driver_blocklist(pe_bytes: &[u8], stored_min_epoch: u
             bail!("unexpected shim verification output for driver blocklist buffer");
         }
     }
-    let Some(vdb_bytes) = edera_sprout_bls::extract_pe_vdb(pe_bytes)
+    let Some(vdb_bytes) = philia093_bls::extract_pe_vdb(pe_bytes)
         .context("unable to extract '.vdb' section from driver blocklist PE")?
     else {
         bail!("driver blocklist PE is missing required '.vdb' section");
@@ -226,7 +226,7 @@ impl ImageLoader {
             && let Some(sbat_policy) =
                 ShimSupport::sbat_level().context("unable to read SbatLevel EFI variable")?
         {
-            edera_sprout_bls::verify_pe_sbat(buffer, &sbat_policy).map_err(|err| {
+            philia093_bls::verify_pe_sbat(buffer, &sbat_policy).map_err(|err| {
                 anyhow::Error::from(uefi::Error::from(Status::SECURITY_VIOLATION))
                     .context(format!("SBAT policy rejected image: {:#}", err))
             })?;

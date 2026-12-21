@@ -1,7 +1,7 @@
 //! Audited low-level UEFI ABI, FFI, and hardware-register primitives for Sprout.
 //!
-//! All `unsafe` in `edera-sprout-eficore` lives in this crate behind documented,
-//! minimal safe APIs so `edera-sprout-eficore` can enforce `#![forbid(unsafe_code)]`.
+//! All `unsafe` in `philia093-eficore` lives in this crate behind documented,
+//! minimal safe APIs so `philia093-eficore` can enforce `#![forbid(unsafe_code)]`.
 
 #![allow(rustdoc::bare_urls)]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]

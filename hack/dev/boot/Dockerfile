@@ -5,7 +5,7 @@ RUN export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -
       parted dosfstools mtools && \
       rm -rf /var/lib/apt/lists/*
 WORKDIR /work
-COPY sprout.efi /work/${EFI_NAME}.EFI
+COPY philia093.efi /work/${EFI_NAME}.EFI
 COPY sprout.toml /work/SPROUT.TOML
 COPY kernel.efi /work/VMLINUZ
 COPY shell.efi /work/SHELL.EFI

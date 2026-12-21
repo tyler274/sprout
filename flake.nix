@@ -1,5 +1,5 @@
 {
-  description = "Sprout UEFI bootloader with declarative NixOS Secure Boot integration";
+  description = "PhiLia093 UEFI bootloader (fork of Edera Sprout) with declarative NixOS Secure Boot integration";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -24,22 +24,36 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         {
-          sprout-nixos-tool = pkgs.rustPlatform.buildRustPackage {
-            pname = "sprout-nixos-tool";
+          philia093-nixos-tool = pkgs.rustPlatform.buildRustPackage {
+            pname = "philia093-nixos-tool";
             version = "0.0.31";
             src = ./crates/nixos-tool;
             cargoLock.lockFile = ./crates/nixos-tool/Cargo.lock;
             meta = {
-              description = "Declarative NixOS installer, UKI builder, and Secure Boot signer for Sprout";
-              mainProgram = "sprout-nixos-tool";
+              description = "Declarative NixOS installer, UKI builder, and Secure Boot signer for PhiLia093";
+              mainProgram = "philia093-nixos-tool";
               license = pkgs.lib.licenses.asl20;
             };
           };
-          default = self.packages.${system}.sprout-nixos-tool;
+          # Backward-compatibility alias for consumers referencing sprout-nixos-tool.
+          sprout-nixos-tool = self.packages.${system}.philia093-nixos-tool;
+          default = self.packages.${system}.philia093-nixos-tool;
         }
       );
 
       nixosModules = {
+        philia093 =
+          {
+            lib,
+            pkgs,
+            ...
+          }:
+          {
+            imports = [ ./nix/modules/philia093.nix ];
+            boot.philia093.nixosToolPackage =
+              lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.philia093-nixos-tool;
+          };
+        # Backward-compatibility alias forwarding boot.sprout -> boot.philia093.
         sprout =
           {
             lib,
@@ -48,10 +62,10 @@
           }:
           {
             imports = [ ./nix/modules/sprout.nix ];
-            boot.sprout.nixosToolPackage =
-              lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.sprout-nixos-tool;
+            boot.philia093.nixosToolPackage =
+              lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.philia093-nixos-tool;
           };
-        default = self.nixosModules.sprout;
+        default = self.nixosModules.philia093;
       };
 
       devShells = forAllSystems (

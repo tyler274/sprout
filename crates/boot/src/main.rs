@@ -19,5 +19,5 @@ mod sbat;
 /// Thin UEFI entry trampoline delegating immediately to the `#![forbid(unsafe_code)]` library.
 #[entry]
 fn efi_main() -> Status {
-    edera_sprout_boot::run_app(sbat::bytes())
+    philia093_boot::run_app(sbat::bytes())
 }
