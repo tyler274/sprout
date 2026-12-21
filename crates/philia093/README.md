@@ -9,6 +9,18 @@ boot-pool kind, and kernel handoff contract types that downstream tools and the
 [Elysia](https://github.com/tyler274/moss-kernel) kernel can depend on without
 pulling in UEFI firmware bindings.
 
+## Wire ABI
+
+The v1 UEFI Configuration Table handoff (`RawBootHandoffV1`) uses a fixed
+64-byte little-endian layout under GUID `a393b963-0957-4bc2-a214-a0fd4489ebad`
+(magic `PL093HND`, schema version `1`, IEEE 802.3 CRC-32).
+
+> **Pre-release tag note (`sprout#34`):** `PhiliaVersion::pre` (for example
+> `"alpha.2"`) is **not** encoded in the fixed 64-byte v1 wire table and always
+> decodes as `None`. Consumers checking exact wire equality compare
+> `major`/`minor`/`patch` only; future pre-release wire encoding requires a new
+> schema version.
+
 ## Roadmap
 
 - Custom-key and Shim-chained UEFI Secure Boot enforcement with SBAT and `.vdb`
