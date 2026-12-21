@@ -275,7 +275,7 @@ source = "git+https://github.com/tyler274/moss-kernel.git?branch=master#07726872
 
 [[package]]
 name = "philia093"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 
 [[package]]
 name = "png"
